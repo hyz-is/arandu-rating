@@ -130,6 +130,20 @@ refused on purpose.
 - `Directory` (optional): `Person(ctx, tenant, id)`. Without it a rating keeps no
   author name.
 
+## Turn on the gate before publication (optional)
+
+Without `Config.Screener` every rating is published at once, and nothing below is
+needed. To screen the text first, implement `rating.Screener` (`Screen(ctx,
+rating.ScreenRequest) (rating.Screening, error)`, answering `rating.Clean()`,
+`rating.Problem(findings...)` or `rating.Rewrite(proposal, reason)`), set
+`Config.Screener`, grant `rating.accept` beside `rating.create`, run `aru migrate`
+and publish the views again (`aru vendor:publish --tag=view --apply`, then
+`aru view:build`): with a Screener the module refuses to boot until
+`modules/rating/review` is compiled in. The author accepts the text that came out
+of the screening at `rating.accept`; nothing is published before. A Screener that
+fails publishes nothing. The README's section "Screen the text before it is
+published" has the full flow.
+
 ## Link to the screens
 
 Build addresses from `ratingModule.URLs()`: `Rate(ref)` is the form that rates a

@@ -15,7 +15,8 @@ partner -- and the package knows nothing else about it. There are three sides,
 and they are separate:
 
 - **The author** rates a subject with one to five stars and an optional text, and
-  the rating is published at once. An account rates a subject once. The author
+  the rating is published at once (or, with a `Screener`, after the text is
+  screened and the author accepts it). An account rates a subject once. The author
   edits and deletes their own, and sees where each one stands -- published, under
   review, removed by the moderation -- and the reason the moderation recorded.
 - **The owner of the subject** reads the ratings it received, with their average
@@ -119,7 +120,7 @@ Then, once, before the application serves:
 aru migrate
 ```
 
-The package owns two tables (`ratings`, `rating_reports`), which is why
+The package owns three tables (`ratings`, `rating_reports`, `rating_submissions`), which is why
 `arandu.mod.toml` says `migrations = true`. arandu-activitylog's migration runs
 in the same step. Nothing migrates at boot.
 
@@ -151,6 +152,7 @@ permission.Config{
 | `rating.delete` | author | deleting a rating the subject wrote |
 | `rating.manage_space` | author | with `rating.update` or `rating.delete`, changing and deleting the space's ratings whoever wrote them |
 | `rating.view_summary` | author | reading how many ratings a subject has and their average, and no text or name |
+| `rating.accept` | author | accepting the text the screening cleared or rewrote, which publishes it; only with a `Screener`, and only the author's own |
 | `rating.view_subject` | owner | reading the ratings the space's subjects received, and the reports the space filed |
 | `rating.report` | owner | reporting a rating of a subject the space owns |
 | `rating.view_all` | team | reading every report of every space |
@@ -299,9 +301,84 @@ It asks the policy (`rating.view_summary`) and opens no text and no name.
 
 Averages and counts include **published ratings only**.
 
+## Screen the text before it is published
+
+By default a rating is published as soon as its author sends it. An application
+that cannot let that happen -- one where a text names a company and a person
+answers for what it says -- turns on a gate by passing a `Screener`. Without one
+nothing below applies: the routes, the screens and the behaviour are the ones
+above.
+
+```go
+type claudeScreener struct{ client *claude.Client }
+
+func (s claudeScreener) Screen(ctx context.Context, in rating.ScreenRequest) (rating.Screening, error) {
+	// in.Text, in.Subject.Name and in.Locale: nothing says whose text it is.
+	verdict, err := s.client.Classify(ctx, in.Text)
+	if err != nil {
+		return rating.Screening{}, err // the text stays unpublished; the author sends it again
+	}
+	switch {
+	case verdict.Clean:
+		return rating.Clean(), nil
+	case verdict.Rewrite != "":
+		return rating.Rewrite(verdict.Rewrite, verdict.Why), nil
+	default:
+		// Start and End are offsets in runes into in.Text, End excluded.
+		return rating.Problem(rating.Finding{Start: 12, End: 19, Reason: verdict.Why}), nil
+	}
+}
+
+// in Config:
+//	Screener: claudeScreener{client: claudeClient},
+```
+
+Then, once each:
+
+1. Grant `rating.accept` (`RatingAccept`, in `rating.Actions()`) beside
+   `rating.create`. Only the author holds the acceptance over a rating: a manager
+   with `rating.manage_space` does not accept in their place.
+2. `aru migrate`. The table `rating_submissions` is created whether or not a
+   Screener is set.
+3. Publish the views again (`aru vendor:publish --tag=view --apply`) and run
+   `aru view:build`. With a Screener the module refuses to boot until
+   `modules/rating/review` is compiled in; without one it does not ask for it.
+
+What happens to a text:
+
+1. The author sends stars and a text. The rating is `pending`: it holds no text,
+   counts for nobody and the owner of the subject reads nothing. The text is a
+   round (`Submission`) in the state `screening`, and the Screener is asked while
+   the author waits.
+2. The answer puts the round in one of three states. `ready`: nothing was found,
+   and only the author's acceptance is missing. `correction`: passages are
+   pointed at, nothing is proposed, and the author corrects the text and sends it
+   again. `proposed`: a rewrite is offered with the reason; the author accepts it,
+   or refuses it by correcting the text by hand and sending it again.
+3. **Accepting** (`rating.accept`, `RatingService.Accept`) publishes the proposal,
+   or the author's own text when nothing was found. The request names no text, so
+   what is published is what was screened. A text sent again closes the round as
+   `revised` and opens another that points at it.
+
+The module never rewrites a text by itself, and a Screener that fails, or answers
+something that does not fit the text (a passage outside it, a rewrite equal to
+it, no reason), publishes nothing: the round stays in `screening` and the failure
+is logged with no text in it. Each round keeps the original, the proposal, the
+accepted text, who accepted and when; `RatingService.History` lists them, and an
+author reads the open one in `Find` and in the JSON of the rating.
+
+The gate guards text. Stars alone, and a text taken out, publish at once and ask
+nothing. A new text on a published rating goes through the same gate while the
+published one stays; accepting replaces it as an edit, unless a report is open on
+the rating or the moderation changed it since the text was sent, in which case the
+author sends the text again. Giving up on a pending rating (`rating.withdraw`)
+closes its round. The activity log records `rating.submitted`, `rating.screened`
+and `rating.accepted`, none with a text, and the publication still reads as
+`rating.created` or `rating.updated`.
+
 ## Publish the views
 
-This package carries the markup of its own nine pages and hands it over instead
+This package carries the markup of its own ten pages and hands it over instead
 of rendering it from the inside, because a page you cannot edit is a page that
 says the wrong thing in your product.
 
@@ -321,7 +398,7 @@ then what is inside the markers is carried forward.
 The files land under `resources/views/modules/rating/`, and from that point they
 are yours: the author's `index`, `form` and `show`, the owner's `owner/index`,
 `owner/subject`, `owner/reports` and `owner/report`, and the moderation's
-`admin/index` and `admin/show`. Nothing of this package is compiled beside them,
+`admin/index` and `admin/show`, and `review`, the author's page for a text in the gate (asked for only with a `Screener`). Nothing of this package is compiled beside them,
 so no view name is registered twice and no rule has to decide which of two files
 won, and a view that changes later does not reach a project that already
 published it.
@@ -374,6 +451,7 @@ into markup.
 | `ModerationMayChangeScore` | no | lets the moderation correct the stars when it alters a rating. Defaults to false: it corrects the text. |
 | `Middleware`, `TeamMiddleware` | no | run after `RequireAuth`, on every route and on the moderation's only. A guard says "this request is on the right side" and stops; the policy still decides. |
 | `Directory` | no | names the people who rate and report. |
+| `Screener` | no | turns on the gate before publication. Nil publishes every rating at once. |
 | `Notifier` | no | told about a report filed and a report decided. Nil tells nobody. |
 | `Activity` | no | arandu-activitylog's logger. Nil records nothing. |
 | `Locale` | no | the language of screens, messages and log descriptions. Defaults to `pt-BR`; `en` is shipped too. |
@@ -403,6 +481,7 @@ and `Config.Paths` move them, and the route names never change.
 | `GET` | `/ratings/{id}` | `rating.show` | one rating, and where it stands |
 | `POST` | `/ratings/{id}/edit` | `rating.update` | change it |
 | `POST` | `/ratings/{id}/withdrawal` | `rating.withdraw` | delete it |
+| `POST` | `/ratings/{id}/acceptance` | `rating.accept` | accept the screened text and publish it (only with a `Screener`) |
 | `GET` | `/ratings/received` | `rating.owner.index` | the subjects the account owns |
 | `GET` | `/ratings/received/subject/{type}/{id}` | `rating.owner.subject` | the ratings one received |
 | `GET` | `/ratings/received/reports` | `rating.owner.reports` | the reports the account filed |
@@ -443,7 +522,8 @@ With `Config.Activity` the log `rating` holds one entry per act that changes
 something, about the rating, in the tenant of the act:
 
 `rating.created`, `rating.updated`, `rating.withdrawn`, `rating.reported`,
-`rating.removed`, `rating.altered` and `rating.report_dismissed`.
+`rating.removed`, `rating.altered` and `rating.report_dismissed`, and with a
+`Screener` `rating.submitted`, `rating.screened` and `rating.accepted`.
 
 A moderator's act is written in the author's tenant with the moderator as its
 causer, so it is in the log of the space it happened in and in the platform
@@ -491,6 +571,7 @@ activity.go      the activity log and the notifier
 handlers.go      the controllers of the three sides
 pages.go         what the screens are handed
 screens.go       building it from what a service answered
+review.go        the gate before publication: rounds, the Screener, the acceptance
 migrations.go    the schema
 translation.go   the sentences, in resources/lang
 views.go         the files the application takes ownership of

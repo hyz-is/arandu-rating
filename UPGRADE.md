@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## v0.2.0
+
+Nothing to change to keep what you have: without `Config.Screener` the package
+publishes every rating at once, registers the same routes and boots with the views
+you already published. Run `aru migrate` for `20261126_0001_create_rating_submissions`,
+which is created either way.
+
+To turn the gate on:
+
+1. Implement `rating.Screener` and set `Config.Screener` (see the README).
+2. Declare `rating.RatingAccept` through `rating.Actions()` in the permission
+   catalogue and grant it with `rating.create`: an author without it can send a
+   text and cannot publish it.
+3. Publish the views again (`aru vendor:publish --tag=view`) to get
+   `modules/rating/review`; with a Screener the module refuses to boot until
+   `aru view:build` has compiled it. `form` and `show` carry a line about the
+   check as well; a conflict is reported and left alone.
+
+`Paths` gained `Acceptance`; a positional literal of `Paths` no longer compiles,
+a keyed one does.
+
 ## v0.1.0
 
 First release: nothing to upgrade from. A new installation reads the README, in

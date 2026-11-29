@@ -10,6 +10,57 @@ a release is corrected by another release and never by moving a tag.
 
 ## [Unreleased]
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- A gate before publication, optional and off unless the application sets
+  `Config.Screener`. A rating with a text is then judged first and published only
+  after its author accepts the text that came out of the screening; an application
+  that sets nothing publishes at once, as it always did, registers the same
+  fourteen routes and boots with the views it already published.
+- `Screener`, the interface the application implements (`Screen(ctx,
+  ScreenRequest) (Screening, error)`): the package knows no model and no provider.
+  It is handed the text, the subject and the locale, and nothing that identifies
+  the author. It answers `Clean()`, `Problem(findings...)` (passages pointed at,
+  with start and end in runes and the reason) or `Rewrite(proposal, reason)`. An
+  error, or an answer that does not fit the text, leaves the text unpublished in
+  the state `SubmissionScreening`, where its author sends it again.
+- `StatusPending`, the status of a rating whose text waits for the gate, and the
+  model `Submission` (`rating_submissions`): one row for each round, with the
+  original text, the proposal, the accepted text, who accepted and when. A text
+  sent again closes the open round as `SubmissionRevised` and opens a new one that
+  points at it, so nothing is rewritten; a rating has one open round, held by a
+  unique index. States: `SubmissionScreening`, `SubmissionCorrection`,
+  `SubmissionProposed`, `SubmissionReady`, `SubmissionPublished`,
+  `SubmissionRevised`, `SubmissionWithdrawn`.
+- `RatingService.Accept` publishes the proposal, or the author's own text when
+  the Screener found nothing; the request names no text. `RatingService.History`
+  lists the rounds of a rating. `Create` and `Update` send a text through the gate
+  and `Withdraw` gives the open round up; the stars alone, and a text taken out,
+  are published at once. A change that was screened is refused when a report is
+  open on the rating or the moderation changed it since the text was sent.
+- `RatingAccept` (`rating.accept`), in `Actions()`: only the author holds the
+  acceptance over a rating, and `RatingManageSpace` does not extend it. It is asked
+  only with a Screener.
+- The route `rating.accept` (`POST /ratings/{id}/acceptance`, `Paths.Acceptance`,
+  `/aceite` in `PortuguesePaths`), registered only with a Screener, and one more
+  screen, `modules.rating.review`, where the author reads what the Screener said,
+  corrects the text or accepts. `form` and `show` say that the text is checked first
+  when a Screener is set (`FormPageData.Reviewed`, `ShowPageData.Reviewed`).
+  `RatingDetail.Submission` and the JSON of the author's rating carry the open round.
+- Migration `20261126_0001_create_rating_submissions`, created whether or not the
+  application sets a Screener. Run `aru migrate`.
+- Activity `rating.submitted`, `rating.screened` and `rating.accepted`, with no
+  text; the publication is still recorded as `rating.created` or `rating.updated`.
+- Sentences in `pt-BR` and `en` for the gate.
+
+### Changed
+
+- `Rating.CanWithdraw` is true for a pending rating, which its author may give
+  up. `Statuses` lists `StatusPending`.
+- `aru model:build` regenerated the queries with aru v0.89.0.
+
 ## [0.1.0] - 2026-11-03
 
 ### Added
