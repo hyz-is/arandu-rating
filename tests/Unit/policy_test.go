@@ -88,8 +88,8 @@ func TestTheTwoSetsOfActionsAreApart(t *testing.T) {
 			t.Errorf("%s is not named after the package", action)
 		}
 	}
-	if len(everyAction) != 11 {
-		t.Errorf("%d actions are declared; the release notes name eleven", len(everyAction))
+	if len(everyAction) != 12 {
+		t.Errorf("%d actions are declared; the release notes name twelve", len(everyAction))
 	}
 }
 
@@ -124,6 +124,12 @@ func TestAnAuthorIsAllowedWhatTheyWereGrantedAndNothingMore(t *testing.T) {
 		{"delete, theirs", granted("acme", "user-ana", rating.RatingDelete), rating.RatingDelete, own, true},
 		{"delete, somebody else's", granted("acme", "user-ana", rating.RatingDelete), rating.RatingDelete, others, false},
 		{"summary", granted("acme", "user-ana", rating.RatingViewSummary), rating.RatingViewSummary, rating.Rating{}, true},
+		{"accept, the probe", granted("acme", "user-ana", rating.RatingAccept), rating.RatingAccept, rating.Rating{}, true},
+		{"accept, theirs", granted("acme", "user-ana", rating.RatingAccept), rating.RatingAccept, own, true},
+		{"accept, not granted", granted("acme", "user-ana", rating.RatingUpdate), rating.RatingAccept, own, false},
+		{"accept, somebody else's", granted("acme", "user-ana", rating.RatingAccept), rating.RatingAccept, others, false},
+		{"accept, somebody else's, managing the space", granted("acme", "user-boss", rating.RatingAccept, rating.RatingUpdate, rating.RatingManageSpace), rating.RatingAccept, others, false},
+		{"accept, another space's", granted("acme", "user-ana", rating.RatingAccept), rating.RatingAccept, rating.Rating{ID: "r-3", TenantID: "globex", AuthorID: "user-ana"}, false},
 		{"a team action", granted("acme", "user-ana", rating.RatingModerate), rating.RatingModerate, own, false},
 		{"an owner's action", granted("acme", "user-ana", rating.RatingReport), rating.RatingReport, own, false},
 	} {
@@ -358,6 +364,8 @@ func TestTheServicesRefuseBeforeReachingTheModel(t *testing.T) {
 		"Withdraw":  authors.Withdraw(ctx, nobody, "r-1"),
 		"Summaries": second(authors.Summaries(ctx, nobody, []rating.Ref{ref})),
 		"CanRate":   authors.CanRate(ctx, nobody, ref),
+		"Accept":    second(authors.Accept(ctx, nobody, "r-1")),
+		"History":   second(authors.History(ctx, nobody, "r-1")),
 
 		"owner Subjects": second(owners.Subjects(ctx, nobody, rating.OwnedQuery{})),
 		"owner Received": second(owners.Received(ctx, nobody, ref, rating.SubjectQuery{})),
@@ -609,6 +617,136 @@ func TestTheRatingsOwnRules(t *testing.T) {
 	released.Release(later)
 	if released.UnderReview || released.Body != "bom" || released.Status != rating.StatusPublished {
 		t.Errorf("releasing changed the rating: %+v", released)
+	}
+}
+
+func TestTheRatingsRulesForTheGate(t *testing.T) {
+	t.Parallel()
+
+	now := mustTime("2026-11-03T12:00:00Z")
+	later := now.Add(time.Hour)
+	published := func() *rating.Rating {
+		return &rating.Rating{ID: "r-1", Score: 4, Body: "bom", Status: rating.StatusPublished, CreatedAt: now}
+	}
+
+	// A withdrawn rating is held with no text, and publishing it is its creation.
+	w := published()
+	if err := w.Withdraw(later); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Hold(2, "user-2", "Bia", later); err != nil || w.Status != rating.StatusPending || w.Body != "" || w.Score != 2 ||
+		w.AuthorID != "user-2" || !w.CreatedAt.Equal(later) {
+		t.Fatalf("holding: %v, %+v", err, w)
+	}
+	if published().Hold(1, "u", "", later) == nil {
+		t.Error("a published rating was held")
+	}
+	if w.CanEdit(later, 0) || w.CanBeReported() || w.IsPublished() {
+		t.Error("a pending rating was editable, reportable or published")
+	}
+	if !w.CanWithdraw() {
+		t.Error("an author could not give up on a pending rating")
+	}
+	if err := w.Publish(3, "aceito", later.Add(time.Hour)); err != nil || w.Status != rating.StatusPublished || w.Body != "aceito" ||
+		w.Score != 3 || !w.CreatedAt.Equal(later.Add(time.Hour)) || w.EditedAt != nil {
+		t.Fatalf("publishing a pending rating: %v, %+v", err, w)
+	}
+
+	// A published rating takes an accepted text as an edit.
+	p := published()
+	if err := p.Publish(5, "melhor", later); err != nil || p.Body != "melhor" || p.Score != 5 || p.EditedAt == nil || !p.CreatedAt.Equal(now) {
+		t.Fatalf("publishing over a published rating: %v, %+v", err, p)
+	}
+	if p.Publish(9, "x", later) == nil {
+		t.Error("a score that is not one was published")
+	}
+	reviewed := published()
+	reviewed.UnderReview = true
+	removed := published()
+	removed.Status = rating.StatusRemoved
+	if reviewed.Publish(3, "x", later) == nil || removed.Publish(3, "x", later) == nil {
+		t.Error("a text was published over a rating under review, or a removed one")
+	}
+
+	// A round is taken only by a rating the moderation did not change since.
+	pending := &rating.Rating{Status: rating.StatusPending}
+	if !pending.TakesRound(now) || !published().TakesRound(now) || reviewed.TakesRound(now) || removed.TakesRound(now) {
+		t.Error("a round was taken by a rating that cannot take it, or refused by one that can")
+	}
+	moderated := published()
+	moderated.ModeratedAt = &later
+	if moderated.TakesRound(now) || !moderated.TakesRound(later.Add(time.Minute)) {
+		t.Error("a text sent before the moderation changed the rating was taken, or one sent after it was refused")
+	}
+}
+
+func TestASubmissionGoesThroughItsRounds(t *testing.T) {
+	t.Parallel()
+
+	now := mustTime("2026-11-03T12:00:00Z")
+	open := "r-1"
+	round := func() *rating.Submission {
+		return &rating.Submission{ID: "s-1", State: rating.SubmissionScreening, OriginalBody: "texto", OpenFor: &open}
+	}
+
+	for _, c := range []struct {
+		name       string
+		answer     rating.Screening
+		state      rating.SubmissionState
+		acceptable string
+	}{
+		{"clean", rating.Clean(), rating.SubmissionReady, "texto"},
+		{"a problem", rating.Problem(rating.Finding{Start: 0, End: 2, Reason: "x"}), rating.SubmissionCorrection, ""},
+		{"a rewrite", rating.Rewrite("outro", "porque"), rating.SubmissionProposed, "outro"},
+	} {
+		s := round()
+		if err := s.Apply(c.answer, now); err != nil || s.State != c.state || s.ScreenedAt == nil || !s.IsOpen() {
+			t.Fatalf("%s: %v, %+v", c.name, err, s)
+		}
+		text, ok := s.Acceptable()
+		if ok != (c.acceptable != "") || text != c.acceptable {
+			t.Errorf("%s: acceptable %q, %v", c.name, text, ok)
+		}
+		if s.Apply(rating.Clean(), now) == nil {
+			t.Errorf("%s: a round answered twice", c.name)
+		}
+	}
+	if round().Apply(rating.Screening{Kind: "maybe"}, now) == nil {
+		t.Error("an answer that is not one was taken")
+	}
+
+	// Accepting keeps the text that was accepted and closes the round.
+	s := round()
+	if err := s.Apply(rating.Rewrite("outro", "porque"), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accept("user-ana", now); err != nil || s.State != rating.SubmissionPublished || s.AcceptedBody != "outro" ||
+		s.AcceptedBy != "user-ana" || s.AcceptedAt == nil || s.OpenFor != nil || s.OriginalBody != "texto" || s.ProposalBody != "outro" {
+		t.Fatalf("accepting: %v, %+v", err, s)
+	}
+	if s.Accept("user-ana", now) == nil || s.Close(rating.SubmissionRevised, now) == nil {
+		t.Error("a closed round was accepted again, or closed again")
+	}
+	corrected := round()
+	if err := corrected.Apply(rating.Problem(rating.Finding{Start: 0, End: 1, Reason: "x"}), now); err != nil {
+		t.Fatal(err)
+	}
+	if corrected.Accept("user-ana", now) == nil {
+		t.Error("a round with passages to correct was accepted")
+	}
+	if err := corrected.Close(rating.SubmissionRevised, now); err != nil || corrected.OpenFor != nil || corrected.IsOpen() {
+		t.Errorf("replacing a round: %v, %+v", err, corrected)
+	}
+	if round().Close(rating.SubmissionPublished, now) == nil {
+		t.Error("a round was closed as published without being accepted")
+	}
+
+	// A passage is quoted by runes, so accents are not cut in half.
+	if got := (rating.Finding{Start: 3, End: 7}).Quote("ação é ruim"); got != "o é " {
+		t.Errorf("the quote is %q", got)
+	}
+	if got := (rating.Finding{Start: 3, End: 70}).Quote("curto"); got != "" {
+		t.Errorf("a passage outside the text quoted %q", got)
 	}
 }
 

@@ -109,8 +109,10 @@ func TestThePackageUsesTheGeneratedConcreteModel(t *testing.T) {
 			`"github.com/arandu-io/hesape/database/model"`,
 			"type Rating struct {\n\tmodel.Model\n",
 			"type Report struct {\n\tmodel.Model\n",
+			"type Submission struct {\n\tmodel.Model\n",
 			"var ratingTable = model.NewTable(model.TableSpec{",
 			"var reportTable = model.NewTable(model.TableSpec{",
+			"var submissionTable = model.NewTable(model.TableSpec{",
 			"ManualKey:    true,",
 			"// arandu:begin custom\n",
 			"// arandu:end custom\n",
@@ -121,6 +123,7 @@ func TestThePackageUsesTheGeneratedConcreteModel(t *testing.T) {
 			"type RatingCollection []*Rating",
 		},
 		"ReportQuery.go":                   {generatedHeading, "func Reports(db model.DB) *ReportQuery"},
+		"SubmissionQuery.go":               {generatedHeading, "func Submissions(db model.DB) *SubmissionQuery"},
 		"internal/platform/RatingQuery.go": {generatedHeading, "func Ratings(db model.DB) *RatingQuery"},
 		"internal/platform/ReportQuery.go": {generatedHeading, "func Reports(db model.DB) *ReportQuery"},
 		"internal/platform/model.go":       {"Global:       true,", "NoTimestamps: true,"},
@@ -158,7 +161,7 @@ func TestThePackageUsesTheGeneratedConcreteModel(t *testing.T) {
 	// Every Go file, tests included, because a test written against the generic
 	// layer is the example the next test is copied from.
 	generated := map[string]bool{
-		"RatingQuery.go": true, "ReportQuery.go": true,
+		"RatingQuery.go": true, "ReportQuery.go": true, "SubmissionQuery.go": true,
 		"internal/platform/RatingQuery.go": true, "internal/platform/ReportQuery.go": true,
 	}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {

@@ -167,6 +167,23 @@ func main() {
 	decided.Status, decided.StatusKey, decided.Open = "Acatada", "upheld", false
 	decided.Outcome, decided.OutcomeKey, decided.DecidedBy, decided.Decided = "Texto corrigido", "altered", "Rita", "04/11/2026 09:00"
 	decided.DecisionNote, decided.ScoreAfter, decided.BodyAfter = "Retirado o trecho ofensivo.", 4, "Funciona bem."
+	pending := row
+	pending.Status, pending.StatusKey, pending.Body = "Aguardando publicação", "pending", ""
+	round := rating.SubmissionRow{ID: "s1", State: "Sugestão oferecida", StateKey: "proposed", Original: "Esse dono é um <b>idiota</b>, mas o app funciona.",
+		Proposal: "O app funciona.", Reason: "Retirado o ataque pessoal.", Score: 4, ScoreText: "4", Sent: "03/11/2026 12:00"}
+	correction := round
+	correction.State, correction.StateKey, correction.Proposed, correction.Correction, correction.Proposal, correction.Reason = "Precisa de correção", "correction", false, true, "", ""
+	correction.Findings = []rating.FindingRow{{Quote: "idiota", Reason: "Ataque pessoal ao dono."}}
+	round.Proposed = true
+	ready := round
+	ready.State, ready.StateKey, ready.Proposed, ready.Ready, ready.Proposal, ready.Reason = "Aguardando o seu aceite", "ready", false, true, "", ""
+	screening := ready
+	screening.State, screening.StateKey, screening.Ready, screening.Screening = "Em verificação", "screening", false, true
+	review := func(r rating.RatingRow, s rating.SubmissionRow, accept bool) rating.ReviewPageData {
+		return rating.ReviewPageData{Screen: sc, Rating: r, Subject: subject, Submission: s, BackURL: "/painel/avaliacoes",
+			UpdateURL: "/painel/avaliacoes/r1/edicao", AcceptURL: "/painel/avaliacoes/r1/aceite", WithdrawURL: "/painel/avaliacoes/r1/retirada",
+			CanRevise: true, CanAccept: accept, CanWithdraw: true, MaxChars: 2000}
+	}
 	options := func(values ...string) []components.SelectOption {
 		out := make([]components.SelectOption, 0, len(values))
 		for _, v := range values {
@@ -195,6 +212,25 @@ func main() {
 				"Publicar avaliação", "Cancelar", "_token", "Média 4,3 em 12 avaliações"}, nil},
 		{rating.ViewForm, rating.FormPageData{Screen: sc, Subject: rating.SubjectRow{Name: "Plano Pro", Key: "plan/9"}, Action: "/x", BackURL: "/y", MaxChars: 500, BodyRequire: true},
 			[]string{"Plano Pro", "Até 500 caracteres"}, []string{"Média", "Opcional"}},
+		{rating.ViewForm, rating.FormPageData{Screen: sc, Subject: subject, Action: "/x", BackURL: "/y", MaxChars: 2000, Reviewed: true},
+			[]string{"Enviar para verificação", "nada sai sem o seu aceite"}, []string{"Publicar avaliação", "publicada assim que você enviar"}},
+		{rating.ViewReview, review(pending, correction, false),
+			[]string{"Avaliação para publicar", "Aguardando publicação", "Precisa de correção", "Há trechos para corrigir", "Nada foi publicado", "Trechos para corrigir",
+				"idiota", "Ataque pessoal ao dono.", "Esse dono é um &lt;b&gt;idiota&lt;/b&gt;, mas o app funciona.", "Corrigir o texto", "Enviar para verificação",
+				"/painel/avaliacoes/r1/edicao", "withdraw-rating", "4 de 5 estrelas", "_token"},
+			[]string{"<b>idiota</b>", "Aceitar a sugestão", "Publicar a avaliação", "Publicado agora"}},
+		{rating.ViewReview, review(pending, round, true),
+			[]string{"Há uma sugestão de reescrita", "Texto sugerido", "O app funciona.", "Retirado o ataque pessoal.", "Aceitar a sugestão e publicar",
+				"/painel/avaliacoes/r1/aceite", "Seu texto", "_token"},
+			[]string{"Trechos para corrigir", "Publicar a avaliação"}},
+		{rating.ViewReview, review(row, ready, true),
+			[]string{"Nada a retirar", "Publicar a avaliação", "/painel/avaliacoes/r1/aceite", "Publicado agora", "Funciona bem, &lt;b&gt;mas&lt;/b&gt; trava às vezes."},
+			[]string{"Texto sugerido", "Aceitar a sugestão"}},
+		{rating.ViewReview, review(pending, screening, false),
+			[]string{"O texto ainda não foi verificado", "Enviar para verificação"}, []string{"Publicar a avaliação", "Aceitar a sugestão"}},
+		{rating.ViewShow, rating.ShowPageData{Screen: sc, Rating: row, Subject: subject, BackURL: "/painel/avaliacoes",
+			UpdateURL: "/painel/avaliacoes/r1/edicao", WithdrawURL: "/painel/avaliacoes/r1/retirada", CanEdit: true, MaxChars: 2000, Reviewed: true},
+			[]string{"verificado de novo antes de substituir o publicado"}, nil},
 		{rating.ViewShow, rating.ShowPageData{Screen: sc, Rating: row, Subject: subject, BackURL: "/painel/avaliacoes",
 			UpdateURL: "/painel/avaliacoes/r1/edicao", WithdrawURL: "/painel/avaliacoes/r1/retirada", CanEdit: true, CanWithdraw: true, MaxChars: 2000},
 			[]string{"Câmera Norte", "Publicada", "Funciona bem, &lt;b&gt;mas&lt;/b&gt; trava às vezes.", "Alterar avaliação", "/painel/avaliacoes/r1/edicao",

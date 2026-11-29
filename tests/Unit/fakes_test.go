@@ -25,3 +25,10 @@ func (everybody) CanRate(context.Context, string, string, rating.Ref) (bool, err
 func wired() rating.Config {
 	return rating.Config{TeamTenant: "platform", Subjects: catalogue{}, Eligibility: everybody{}}
 }
+
+// screener is a Screener that finds nothing.
+type screener struct{}
+
+func (screener) Screen(context.Context, rating.ScreenRequest) (rating.Screening, error) {
+	return rating.Clean(), nil
+}

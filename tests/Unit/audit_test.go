@@ -153,7 +153,8 @@ var deciders = map[string]bool{
 // generated queries, the write terminals, and the helpers of core that run
 // statements.
 var modelReaches = map[string]bool{
-	"Ratings": true, "Reports": true,
+	"Ratings": true, "Reports": true, "Submissions": true,
+	"openedRound": true, "openRound": true, "closeOpenRound": true,
 	"Save": true, "Delete": true, "Restore": true, "Touch": true,
 	"seen": true, "owned": true, "summary": true, "summaries": true,
 }

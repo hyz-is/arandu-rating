@@ -216,7 +216,15 @@ func TestTheModuleRefusesToBootUntilItsViewsAreLinked(t *testing.T) {
 	if err == nil {
 		t.Fatal("the module booted with none of its views linked, so a request would have been the first thing to say so")
 	}
+	// The screen of the gate is asked for only by a module with a Screener: an
+	// application that published its views before the gate existed still boots.
 	for _, name := range names {
+		if name == rating.ViewReview {
+			if strings.Contains(err.Error(), name) {
+				t.Errorf("a module with no Screener asks for %s: %v", name, err)
+			}
+			continue
+		}
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("the refusal does not name the missing view %s: %v", name, err)
 		}
@@ -233,10 +241,28 @@ func TestTheModuleRefusesToBootUntilItsViewsAreLinked(t *testing.T) {
 	// What the compiled view does from init(), done here because there is no
 	// compiled view in a package that is not an application.
 	for _, name := range names {
-		view.Register(name, func(io.Writer, any) error { return nil })
+		if name != rating.ViewReview {
+			view.Register(name, func(io.Writer, any) error { return nil })
+		}
 	}
 
 	if err := m.Boot(ctx); err != nil {
+		t.Fatalf("a module with no Screener refused to boot without the screen of the gate: %v", err)
+	}
+
+	cfg := wired()
+	cfg.Screener = screener{}
+	sessions := security.NewSessionStore([]byte(sessionKey), time.Hour, false, security.NewMemoryBackend())
+	gated, err := rating.New(cfg, data.Wrap(nil, data.DialectSQLite), sessions)
+	if err != nil {
+		t.Fatalf("building the module with a Screener: %v", err)
+	}
+	err = gated.Boot(ctx)
+	if err == nil || !strings.Contains(err.Error(), rating.ViewReview) {
+		t.Fatalf("a module with a Screener booted without the screen of the gate, or did not name it: %v", err)
+	}
+	view.Register(rating.ViewReview, func(io.Writer, any) error { return nil })
+	if err := gated.Boot(ctx); err != nil {
 		t.Fatalf("the module refused to boot with every view linked: %v", err)
 	}
 }

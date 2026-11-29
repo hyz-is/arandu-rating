@@ -70,7 +70,7 @@ var keyPatterns = []struct {
 // an origin, a role, an event or a field.
 var dynamicGroups = map[string]bool{
 	"status": true, "report_status": true, "outcome": true, "verdict": true, "stars": true, "count": true,
-	"activity": true, "field": true, "table": true,
+	"activity": true, "field": true, "table": true, "submission_state": true,
 }
 
 func TestEverySentenceTheCodeAsksForIsInTheCatalogueAndNoneIsLeftOver(t *testing.T) {
@@ -134,6 +134,11 @@ func TestEverySentenceTheCodeAsksForIsInTheCatalogueAndNoneIsLeftOver(t *testing
 			t.Errorf("no sentence for the report status %s", status)
 		}
 	}
+	for _, state := range rating.SubmissionStates {
+		if _, ok := english["rating.submission_state."+string(state)]; !ok {
+			t.Errorf("no sentence for the state of a round %s", state)
+		}
+	}
 	for _, outcome := range []rating.Outcome{rating.OutcomeRemoved, rating.OutcomeAltered} {
 		if _, ok := english["rating.outcome."+string(outcome)]; !ok {
 			t.Errorf("no sentence for the outcome %s", outcome)
@@ -157,6 +162,7 @@ func TestEverySentenceTheCodeAsksForIsInTheCatalogueAndNoneIsLeftOver(t *testing
 	for _, event := range []string{
 		rating.ActivityRatingCreated, rating.ActivityRatingUpdated, rating.ActivityRatingWithdrawn, rating.ActivityRatingReported,
 		rating.ActivityRatingRemoved, rating.ActivityRatingAltered, rating.ActivityReportDismissed,
+		rating.ActivityRatingSubmitted, rating.ActivityRatingScreened, rating.ActivityRatingAccepted,
 	} {
 		key := "rating.activity." + strings.ReplaceAll(event, ".", "_")
 		line, ok := english[key]
