@@ -70,6 +70,104 @@ type Directory interface {
 	Person(ctx context.Context, tenant, id string) (Person, error)
 }
 
+// ScreenRequest is what a Screener is asked about: the text, and the little
+// around it that helps to judge it. It carries no tenant, no account and no
+// author, so an application that sends it to a provider sends nothing that
+// identifies whoever wrote it.
+type ScreenRequest struct {
+	// Subject is what the text is about, as Subjects answered it: its name helps
+	// to tell an opinion from an accusation.
+	Subject Subject
+	// Text is the text the author wrote, plain, trimmed, never empty.
+	Text string
+	// Locale is the language of the screens the author reads, so a reason the
+	// Screener writes for them comes in the same one.
+	Locale string
+}
+
+// ScreenKind is what a Screener decided about a text.
+type ScreenKind string
+
+// The three things a Screener can say.
+const (
+	// KindClean says it found nothing to take out.
+	KindClean ScreenKind = "clean"
+	// KindProblem says it found passages that should not be published, and
+	// points at them. The author corrects them.
+	KindProblem ScreenKind = "problem"
+	// KindRewrite says it found a problem and offers the text without it. The
+	// author accepts the offer or corrects the text by hand.
+	KindRewrite ScreenKind = "rewrite"
+)
+
+// Finding is a passage of the text a Screener points at.
+//
+// Start and End are offsets in runes, not bytes, into the Text the Screener was
+// handed: Start counts from zero and is included, End is not.
+type Finding struct {
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+	Reason string `json:"reason"`
+}
+
+// Quote is the passage the finding points at in the text it was found in, and
+// empty when it points outside it.
+func (f Finding) Quote(text string) string {
+	runes := []rune(text)
+	if f.Start < 0 || f.End > len(runes) || f.Start >= f.End {
+		return ""
+	}
+	return string(runes[f.Start:f.End])
+}
+
+// Screening is what a Screener answers: clean, problems pointed at, or a
+// rewrite offered with the reason. Build one with Clean, Problem or Rewrite.
+type Screening struct {
+	Kind ScreenKind
+	// Findings are the passages. A KindProblem answer carries at least one; a
+	// KindRewrite answer may carry the ones its rewrite takes out.
+	Findings []Finding
+	// Proposal is the text offered in place of the author's, for KindRewrite.
+	Proposal string
+	// Reason is why, in a sentence the author reads: for a rewrite, what it
+	// changes and why.
+	Reason string
+}
+
+// Clean answers that the text has nothing to take out.
+func Clean() Screening { return Screening{Kind: KindClean} }
+
+// Problem answers that these passages should not be published. The author
+// corrects them; the package never changes the text itself.
+func Problem(findings ...Finding) Screening {
+	return Screening{Kind: KindProblem, Findings: findings}
+}
+
+// Rewrite answers with the text it offers in place of the author's and the
+// reason. The rewrite is published only if its author accepts it.
+func Rewrite(proposal, reason string) Screening {
+	return Screening{Kind: KindRewrite, Proposal: proposal, Reason: reason}
+}
+
+// Screener judges a text before it is published.
+//
+// It is the application's, and optional: without one every rating is published
+// as soon as it is sent. With one, a text is published only after the Screener
+// answered and its author accepted it, and the answer is one of three things --
+// the text is clean, the text has passages to correct, or here is a rewrite. The
+// package knows nothing about how it judges: a model, a list of words, a person
+// on a queue. It never changes the text by itself.
+//
+// Screen runs while the author waits, once for each text sent, with the request's
+// own context, so a Screener that talks to a provider sets its own timeout. It
+// has to be safe to call from several requests at once. An error, and an answer
+// that does not fit the text, leave the text unpublished and in the state
+// SubmissionScreening, where its author can send it again: the package fails
+// closed.
+type Screener interface {
+	Screen(ctx context.Context, in ScreenRequest) (Screening, error)
+}
+
 // EventKind says what happened that somebody should be told about.
 type EventKind string
 
@@ -241,6 +339,9 @@ type RatingDetail struct {
 	// policy still decides whether the subject may.
 	CanEdit     bool
 	CanWithdraw bool
+	// Submission is the round of the gate that still waits for the author, nil
+	// when there is none or the application configured no Screener.
+	Submission *SubmissionView
 }
 
 // SubjectRatings is a subject's published ratings as its owner reads them.

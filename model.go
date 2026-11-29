@@ -2,6 +2,7 @@ package rating
 
 import (
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,6 +19,9 @@ import (
 const (
 	ratingsTable = "ratings"
 	reportsTable = "rating_reports"
+
+	// submissionsTable holds the rounds of the pre-publication gate.
+	submissionsTable = "rating_submissions"
 )
 
 // Column widths, declared once for the migrations and the validation, so a
@@ -90,12 +94,17 @@ const (
 	// StatusWithdrawn is a rating its author deleted. The text is gone, the row
 	// stays so the author can rate again, and nobody reads it.
 	StatusWithdrawn Status = "withdrawn"
+	// StatusPending is a rating whose text waits for the screening and for its
+	// author's acceptance, so it has not been published yet. Only an
+	// application that configured Config.Screener has any. Nobody but its author
+	// reads it, and the average does not count it.
+	StatusPending Status = "pending"
 )
 
 // Statuses are every status, in the order the screens list them.
-var Statuses = []Status{StatusPublished, StatusRemoved, StatusWithdrawn}
+var Statuses = []Status{StatusPublished, StatusRemoved, StatusWithdrawn, StatusPending}
 
-// Valid reports whether the status is one of the three.
+// Valid reports whether the status is one of the four.
 func (s Status) Valid() bool {
 	for _, known := range Statuses {
 		if s == known {
@@ -319,8 +328,11 @@ func (r Rating) CanEdit(now time.Time, window time.Duration) bool {
 }
 
 // CanWithdraw reports whether the author may delete the rating: it is
-// published and no report on it is open.
-func (r Rating) CanWithdraw() bool { return r.Status == StatusPublished && !bool(r.UnderReview) }
+// published and no report on it is open, or it is still pending and the author
+// gives up on it.
+func (r Rating) CanWithdraw() bool {
+	return r.Status == StatusPending || r.Status == StatusPublished && !bool(r.UnderReview)
+}
 
 // CanBeReported reports whether the owner of the subject may report it: it is
 // published and nobody has an open report on it already.
@@ -375,6 +387,64 @@ func (r *Rating) Renew(score int, body, authorID, authorName string, now time.Ti
 	r.EditedAt = nil
 	r.CreatedAt, r.UpdatedAt = now, now
 	return nil
+}
+
+// Hold gives a withdrawn rating new stars and the author's new text to be
+// screened, as Renew does for a text that is published at once: the row is
+// pending and carries no text until the author accepts one.
+func (r *Rating) Hold(score int, authorID, authorName string, now time.Time) error {
+	if !r.CanRenew() {
+		return fmt.Errorf("rating: %s was not withdrawn", r.ID)
+	}
+	if !ValidScore(score) {
+		return fmt.Errorf("rating: %d is not a score", score)
+	}
+	now = now.UTC()
+	r.Status = StatusPending
+	r.Score, r.Body = score, ""
+	r.AuthorID, r.AuthorName = authorID, authorName
+	r.UnderReview = false
+	r.ModerationNote, r.ModeratedAt, r.ModeratedBy = "", nil, ""
+	r.EditedAt = nil
+	r.CreatedAt, r.UpdatedAt = now, now
+	return nil
+}
+
+// Publish makes the stars and the text the author accepted the ones that stand.
+// A pending rating is published for the first time, so its publication is its
+// creation; a published one is edited, and the change is stamped.
+func (r *Rating) Publish(score int, text string, now time.Time) error {
+	if !ValidScore(score) {
+		return fmt.Errorf("rating: %d is not a score", score)
+	}
+	now = now.UTC()
+	switch {
+	case r.Status == StatusPending:
+		r.Status = StatusPublished
+		r.CreatedAt = now
+	case r.Status == StatusPublished && !bool(r.UnderReview):
+		r.EditedAt = &now
+	default:
+		return fmt.Errorf("rating: %s is %s and cannot take a text now", r.ID, r.Status)
+	}
+	r.Score, r.Body = score, text
+	r.UpdatedAt = now
+	return nil
+}
+
+// TakesRound reports whether the round the author accepts may still be
+// published over this rating: the rating waits for it, or it stands, no report
+// on it is open, and the moderation has not changed it since the author sent the
+// text -- a correction made meanwhile is not overwritten by a text that never saw
+// it.
+func (r Rating) TakesRound(sent time.Time) bool {
+	switch r.Status {
+	case StatusPending:
+		return true
+	case StatusPublished:
+		return !bool(r.UnderReview) && (r.ModeratedAt == nil || r.ModeratedAt.Before(sent))
+	}
+	return false
 }
 
 // Remove takes the rating down, for the reason the moderator wrote for the
@@ -527,6 +597,247 @@ func (r *Report) Dismiss(by, byName, note string, now time.Time) error {
 	r.ScoreAfter, r.BodyAfter = r.ScoreBefore, r.BodyBefore
 	r.UpdatedAt = now
 	return nil
+}
+
+// SubmissionState is where one round of the gate stands.
+type SubmissionState string
+
+// The states of a round. A round is a text sent for the screening: it is open
+// while it waits for the Screener or for its author, and closed once it was
+// published, replaced by another text or given up.
+const (
+	// SubmissionScreening is a text sent and not yet judged: the Screener has not
+	// answered, or its answer could not be used. The author sends the text again.
+	SubmissionScreening SubmissionState = "screening"
+	// SubmissionCorrection is a text the Screener found passages in that the
+	// author has to correct. Nothing is proposed.
+	SubmissionCorrection SubmissionState = "correction"
+	// SubmissionProposed is a text the Screener offers a rewrite of. The author
+	// accepts it, or corrects the text by hand.
+	SubmissionProposed SubmissionState = "proposed"
+	// SubmissionReady is a text the Screener found nothing in. It waits only for
+	// the author's acceptance.
+	SubmissionReady SubmissionState = "ready"
+	// SubmissionPublished is a round the author accepted: its accepted text is
+	// the one published.
+	SubmissionPublished SubmissionState = "published"
+	// SubmissionRevised is a round the author replaced by sending another text.
+	SubmissionRevised SubmissionState = "revised"
+	// SubmissionWithdrawn is a round that ended with its rating deleted.
+	SubmissionWithdrawn SubmissionState = "withdrawn"
+)
+
+// SubmissionStates are every state, in the order the sentences list them.
+var SubmissionStates = []SubmissionState{
+	SubmissionScreening, SubmissionCorrection, SubmissionProposed, SubmissionReady,
+	SubmissionPublished, SubmissionRevised, SubmissionWithdrawn,
+}
+
+// Open reports whether the round still waits for something: the Screener or its
+// author.
+func (s SubmissionState) Open() bool {
+	switch s {
+	case SubmissionScreening, SubmissionCorrection, SubmissionProposed, SubmissionReady:
+		return true
+	}
+	return false
+}
+
+// Submission is one round of the gate: a text its author sent to be published,
+// what the Screener said of it, and what the author accepted.
+//
+// It keeps the three versions an audit asks for -- the original the author
+// wrote, the proposal the Screener offered and the text that was accepted, with
+// who accepted it and when -- and rounds are never rewritten: a text sent again
+// is a new round pointing at the one it replaces. It lives in the tenant of the
+// author, beside the rating, and nobody else reads it.
+type Submission struct {
+	model.Model
+
+	// ID is the identifier.
+	ID string `db:"id"`
+
+	// TenantID is the author's tenant, from the Grant.
+	TenantID string `db:"tenant_id"`
+
+	// RatingID is the rating the text is for, and PreviousID the round this one
+	// replaced, empty for the first.
+	RatingID   string `db:"rating_id"`
+	PreviousID string `db:"previous_id"`
+
+	// AuthorID is the user who sent the text.
+	AuthorID string `db:"author_id"`
+
+	// State is where the round stands.
+	State SubmissionState `db:"state"`
+
+	// Score is the stars sent with the text; they are published with it.
+	Score int `db:"score"`
+
+	// OriginalBody is the text as the author sent it, ProposalBody what the
+	// Screener offered in its place, and AcceptedBody the text that was
+	// published. Empty while there is none.
+	OriginalBody string `db:"original_body"`
+	ProposalBody string `db:"proposal_body"`
+	AcceptedBody string `db:"accepted_body"`
+
+	// Reason is why the Screener proposed a rewrite, and Findings the passages
+	// it pointed at, as JSON.
+	Reason   string `db:"reason"`
+	Findings string `db:"findings"`
+
+	// ScreenedAt is when the Screener answered, nil while it has not.
+	ScreenedAt *time.Time `db:"screened_at"`
+
+	// AcceptedBy is the author who accepted, and AcceptedAt when.
+	AcceptedBy string     `db:"accepted_by"`
+	AcceptedAt *time.Time `db:"accepted_at"`
+
+	// OpenFor is the rating's identifier while the round is open and NULL once
+	// it closed. A unique index on it is what lets a rating have one open round:
+	// the engines hold any number of NULLs and one of each value.
+	OpenFor *string `db:"open_for"`
+
+	// CreatedAt is when the text was sent, in UTC.
+	CreatedAt time.Time `db:"created_at"`
+
+	// UpdatedAt is when the row last changed, in UTC.
+	UpdatedAt time.Time `db:"updated_at"`
+}
+
+// submissionTable is the table Submission is a row of.
+var submissionTable = model.NewTable(model.TableSpec{
+	Name:         submissionsTable,
+	New:          func() model.Entity { return new(Submission) },
+	ManualKey:    true,
+	NoTimestamps: true,
+})
+
+// IsOpen reports whether the round still waits for the Screener or its author.
+func (s Submission) IsOpen() bool { return s.State.Open() }
+
+// FindingList is the passages the Screener pointed at, read back from the row.
+func (s Submission) FindingList() []Finding {
+	var out []Finding
+	if s.Findings == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(s.Findings), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// Apply records what the Screener answered about the text of the round. The
+// answer was already checked against the text.
+func (s *Submission) Apply(result Screening, now time.Time) error {
+	if s.State != SubmissionScreening {
+		return fmt.Errorf("rating: round %s is %s and takes no screening", s.ID, s.State)
+	}
+	now = now.UTC()
+	switch result.Kind {
+	case KindClean:
+		s.State = SubmissionReady
+	case KindProblem:
+		s.State = SubmissionCorrection
+	case KindRewrite:
+		s.State = SubmissionProposed
+		s.ProposalBody = result.Proposal
+	default:
+		return fmt.Errorf("rating: %q is not a screening", result.Kind)
+	}
+	if len(result.Findings) > 0 {
+		encoded, err := json.Marshal(result.Findings)
+		if err != nil {
+			return err
+		}
+		s.Findings = string(encoded)
+	}
+	s.Reason = result.Reason
+	s.ScreenedAt = &now
+	s.UpdatedAt = now
+	return nil
+}
+
+// Acceptable is the text the author accepts by accepting the round: the
+// proposal when one was offered, the original when the Screener found nothing.
+// It is false for a round that waits for a correction or for the Screener, whose
+// text nobody cleared.
+func (s Submission) Acceptable() (string, bool) {
+	switch s.State {
+	case SubmissionProposed:
+		return s.ProposalBody, true
+	case SubmissionReady:
+		return s.OriginalBody, true
+	}
+	return "", false
+}
+
+// Accept closes the round as published, with the text that was accepted.
+func (s *Submission) Accept(by string, now time.Time) error {
+	text, ok := s.Acceptable()
+	if !ok {
+		return fmt.Errorf("rating: round %s is %s and has no text to accept", s.ID, s.State)
+	}
+	now = now.UTC()
+	s.State = SubmissionPublished
+	s.AcceptedBody, s.AcceptedBy, s.AcceptedAt = text, by, &now
+	s.OpenFor = nil
+	s.UpdatedAt = now
+	return nil
+}
+
+// Close ends the round without a publication: replaced by another text, or
+// given up with the rating.
+func (s *Submission) Close(state SubmissionState, now time.Time) error {
+	if !s.IsOpen() {
+		return fmt.Errorf("rating: round %s is %s and is already closed", s.ID, s.State)
+	}
+	if state != SubmissionRevised && state != SubmissionWithdrawn {
+		return fmt.Errorf("rating: %q is not a way to close a round", state)
+	}
+	s.State = state
+	s.OpenFor = nil
+	s.UpdatedAt = now.UTC()
+	return nil
+}
+
+// SubmissionView is a round as a response or a screen carries it: plain values,
+// with no connection to the database.
+type SubmissionView struct {
+	ID         string
+	RatingID   string
+	PreviousID string
+	State      SubmissionState
+	Score      int
+	Original   string
+	Proposal   string
+	Accepted   string
+	Reason     string
+	Findings   []Finding
+	ScreenedAt *time.Time
+	AcceptedBy string
+	AcceptedAt *time.Time
+	CreatedAt  time.Time
+}
+
+// Acceptable says whether the author may accept the round: the Screener cleared
+// the text or offered a rewrite.
+func (v SubmissionView) Acceptable() bool {
+	return v.State == SubmissionProposed || v.State == SubmissionReady
+}
+
+// submissionViewOf snapshots a round.
+func submissionViewOf(s *Submission) SubmissionView {
+	if s == nil {
+		return SubmissionView{}
+	}
+	return SubmissionView{
+		ID: s.ID, RatingID: s.RatingID, PreviousID: s.PreviousID, State: s.State, Score: s.Score,
+		Original: s.OriginalBody, Proposal: s.ProposalBody, Accepted: s.AcceptedBody, Reason: s.Reason,
+		Findings: s.FindingList(), ScreenedAt: s.ScreenedAt, AcceptedBy: s.AcceptedBy, AcceptedAt: s.AcceptedAt,
+		CreatedAt: s.CreatedAt,
+	}
 }
 
 // Summary is what the published ratings of a subject add up to.
@@ -703,6 +1014,31 @@ func authorFields(v RatingView) map[string]any {
 		"edited_at":       timeField(v.EditedAt),
 		"created_at":      v.CreatedAt.UTC().Format(time.RFC3339),
 		"updated_at":      v.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// submissionFields are the fields a round answers its author with: the three
+// versions, the passages and who accepted. The tenant is not among them.
+func submissionFields(v SubmissionView) map[string]any {
+	findings := make([]map[string]any, 0, len(v.Findings))
+	for _, f := range v.Findings {
+		findings = append(findings, map[string]any{"start": f.Start, "end": f.End, "reason": f.Reason, "quote": f.Quote(v.Original)})
+	}
+	return map[string]any{
+		"id":          v.ID,
+		"rating_id":   v.RatingID,
+		"previous_id": v.PreviousID,
+		"state":       string(v.State),
+		"score":       v.Score,
+		"original":    v.Original,
+		"proposal":    v.Proposal,
+		"accepted":    v.Accepted,
+		"reason":      v.Reason,
+		"findings":    findings,
+		"screened_at": timeField(v.ScreenedAt),
+		"accepted_by": v.AcceptedBy,
+		"accepted_at": timeField(v.AcceptedAt),
+		"created_at":  v.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }
 

@@ -13,13 +13,16 @@ import (
 // They are returned in the order their names sort in, which is the order they
 // apply in: the name carries the order, and nothing else decides it.
 func (m *Module) Migrations() []foundation.Migration {
-	return []foundation.Migration{createRatings{}}
+	return []foundation.Migration{createRatings{}, createRatingSubmissions{}}
 }
 
 // The migration is reversible, and the assertion is here rather than discovered
 // at rollback: the migrator tests for Down with a type assertion, so a Down
 // with the wrong signature would leave a rollback that silently does nothing.
-var _ migrations.ReversibleMigration = createRatings{}
+var (
+	_ migrations.ReversibleMigration = createRatings{}
+	_ migrations.ReversibleMigration = createRatingSubmissions{}
+)
 
 // createRatings is the two tables this module owns, and the indexes its
 // listings read by.
@@ -108,4 +111,50 @@ func (createRatings) Down(ctx context.Context, conn migrations.Connection) error
 		}
 	}
 	return nil
+}
+
+// createRatingSubmissions is the table of the pre-publication gate: the rounds a
+// text goes through before it is published. It is created whether or not the
+// application configures a Screener, so turning the gate on later needs no
+// migration, and an application that never does keeps an empty table.
+type createRatingSubmissions struct{ migrations.BaseMigration }
+
+// GetName is the migration's identity, and it carries the order.
+func (createRatingSubmissions) GetName() string { return "20261126_0001_create_rating_submissions" }
+
+// Up creates the table and its indexes.
+func (createRatingSubmissions) Up(ctx context.Context, conn migrations.Connection) error {
+	return conn.Schema().Create(ctx, submissionsTable, func(table *schema.Blueprint) {
+		table.String("id").Primary()
+		table.String("tenant_id")
+		table.String("rating_id")
+		table.String("previous_id").Default("")
+		table.String("author_id", maxIdentifierLen)
+		table.String("state", 16)
+		table.Integer("score")
+		table.Text("original_body")
+		table.Text("proposal_body")
+		table.Text("accepted_body")
+		table.Text("reason")
+		table.Text("findings")
+		table.Timestamp("screened_at").Nullable()
+		table.String("accepted_by", maxIdentifierLen).Default("")
+		table.Timestamp("accepted_at").Nullable()
+		// The rating's identifier while the round is open, NULL once it closed.
+		// The engines keep any number of NULLs and one of each value in a unique
+		// index, so this is what lets a rating have one open round at a time,
+		// whatever two requests do at once.
+		table.String("open_for").Nullable()
+		table.Timestamp("created_at")
+		table.Timestamp("updated_at")
+
+		table.Unique([]string{"open_for"}, "rating_submissions_open_unique")
+		// The rounds of one rating, newest first, in the author's tenant.
+		table.Index([]string{"tenant_id", "rating_id", "created_at"}, "rating_submissions_rating_idx")
+	})
+}
+
+// Down drops the table, which takes its indexes with it.
+func (createRatingSubmissions) Down(ctx context.Context, conn migrations.Connection) error {
+	return conn.Schema().DropIfExists(ctx, submissionsTable)
 }
