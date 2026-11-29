@@ -38,6 +38,11 @@ const (
 	// RatingViewSummary is reading what the ratings of a subject add up to: how
 	// many, and the average. It opens no text and no name.
 	RatingViewSummary security.Action = "rating.view_summary"
+	// RatingAccept is accepting the text the screening cleared or rewrote, which
+	// is what publishes it. Only the author holds it over a rating: not even
+	// RatingManageSpace lets somebody accept in another's place. It is asked only
+	// when the application configured a Screener.
+	RatingAccept security.Action = "rating.accept"
 
 	// RatingViewSubject is the owner of a subject reading the ratings it
 	// received, and the reports the owner's space filed.
@@ -59,7 +64,7 @@ const (
 func Actions() []security.Action {
 	return []security.Action{
 		RatingCreate, RatingViewOwn, RatingViewSpace, RatingUpdate, RatingDelete, RatingManageSpace, RatingViewSummary,
-		RatingViewSubject, RatingReport,
+		RatingAccept, RatingViewSubject, RatingReport,
 	}
 }
 
@@ -152,6 +157,12 @@ func (RatingPolicy) Can(_ context.Context, s security.Subject, a security.Action
 		}
 	case RatingUpdate, RatingDelete:
 		if record.ID == "" || record.AuthorID == s.ID || s.Can(RatingManageSpace) {
+			return nil
+		}
+	case RatingAccept:
+		// Only the author: the text published is the one its author accepted, and
+		// a manager of the space does not accept in their place.
+		if record.ID == "" || record.AuthorID == s.ID {
 			return nil
 		}
 	}

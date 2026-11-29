@@ -150,6 +150,14 @@ type Config struct {
 	// Directory names the people who rate and report. Optional; see Directory.
 	Directory Directory
 
+	// Screener turns on the gate before publication: a rating with a text is
+	// judged by it, and published only after its author accepts the text that
+	// came out of the screening. Nil publishes every rating as soon as it is
+	// sent, which is what an application that never set it has always had. See
+	// Screener. Setting it adds the acceptance route and one more screen, and
+	// asks the application to grant RatingAccept.
+	Screener Screener
+
 	// Notifier is told when a rating is reported and when a report is decided.
 	// Nil tells nobody. See Notifier.
 	Notifier Notifier
@@ -218,6 +226,7 @@ type ChromeRequest struct {
 //	GET  Prefix + /{id}                               one rating
 //	POST Prefix + /{id} + Edit                        change it
 //	POST Prefix + /{id} + Withdrawal                  delete it
+//	POST Prefix + /{id} + Acceptance                  accept the screened text and publish it (with a Screener)
 //
 //	GET  OwnerPrefix                                  the subjects the account owns
 //	GET  OwnerPrefix + Subject + /{type}/{id}         the ratings of one
@@ -229,12 +238,13 @@ type ChromeRequest struct {
 //	GET  TeamPrefix + /{id}                           one report
 //	POST TeamPrefix + /{id} + Decision                decide it
 type Paths struct {
-	Subject, Edit, Withdrawal, Reports, Decision string
+	Subject, Edit, Withdrawal, Reports, Decision, Acceptance string
 }
 
 // DefaultPaths are the English segments.
 var DefaultPaths = Paths{
 	Subject: "/subject", Edit: "/edit", Withdrawal: "/withdrawal", Reports: "/reports", Decision: "/decision",
+	Acceptance: "/acceptance",
 }
 
 // PortuguesePaths are the segments in Brazilian Portuguese, for an application
@@ -244,6 +254,7 @@ var DefaultPaths = Paths{
 // and /admin/avaliacoes/{id}/decisao.
 var PortuguesePaths = Paths{
 	Subject: "/assunto", Edit: "/edicao", Withdrawal: "/retirada", Reports: "/denuncias", Decision: "/decisao",
+	Acceptance: "/aceite",
 }
 
 // fields are the segments with their names, for validating and filling them.
@@ -256,7 +267,7 @@ func (p *Paths) fields() []struct {
 		value *string
 	}{
 		{"Subject", &p.Subject}, {"Edit", &p.Edit}, {"Withdrawal", &p.Withdrawal}, {"Reports", &p.Reports},
-		{"Decision", &p.Decision},
+		{"Decision", &p.Decision}, {"Acceptance", &p.Acceptance},
 	}
 }
 
@@ -447,10 +458,12 @@ func (r route) customer() bool { return r.side != sideTeam }
 
 // routeTable is the whole table, built from the prefixes and the segments. It
 // is read by validateRoutes, which registers it on a throwaway mux, and by the
-// router.
+// router. The routes of the gate are in it only when a Screener is configured,
+// so an application that never set one registers exactly the routes it always
+// did.
 func routeTable(c Config) []route {
 	p, o, t, s := c.Prefix, c.OwnerPrefix, c.TeamPrefix, c.Paths
-	return []route{
+	table := []route{
 		{"rating.index", http.MethodGet, p, sideAuthor},
 		{"rating.create", http.MethodGet, p + s.Subject + "/{type}/{id}", sideAuthor},
 		{"rating.store", http.MethodPost, p + s.Subject + "/{type}/{id}", sideAuthor},
@@ -468,4 +481,8 @@ func routeTable(c Config) []route {
 		{"rating.team.show", http.MethodGet, t + "/{id}", sideTeam},
 		{"rating.team.decide", http.MethodPost, t + "/{id}" + s.Decision, sideTeam},
 	}
+	if c.Screener != nil {
+		table = append(table, route{"rating.accept", http.MethodPost, p + "/{id}" + s.Acceptance, sideAuthor})
+	}
+	return table
 }

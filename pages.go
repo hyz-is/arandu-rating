@@ -21,6 +21,7 @@ const (
 	ViewIndex        = "modules.rating.index"
 	ViewForm         = "modules.rating.form"
 	ViewShow         = "modules.rating.show"
+	ViewReview       = "modules.rating.review"
 	ViewOwnerIndex   = "modules.rating.owner.index"
 	ViewOwnerSubject = "modules.rating.owner.subject"
 	ViewOwnerReports = "modules.rating.owner.reports"
@@ -56,6 +57,10 @@ func (u URLs) Update(id string) string { return u.Show(id) + u.cfg.Paths.Edit }
 
 // Withdraw is where the author posts a deletion.
 func (u URLs) Withdraw(id string) string { return u.Show(id) + u.cfg.Paths.Withdrawal }
+
+// Accept is where the author posts the acceptance of the screened text, when
+// the application configured a Screener.
+func (u URLs) Accept(id string) string { return u.Show(id) + u.cfg.Paths.Acceptance }
 
 // OwnerIndex is the subjects the account owns.
 func (u URLs) OwnerIndex() string { return u.cfg.OwnerPrefix }
@@ -302,6 +307,9 @@ type FormPageData struct {
 	// Hint is the sentence under the text box, saying how long it may be.
 	MaxChars    int
 	BodyRequire bool
+	// Reviewed says the text is screened and accepted by its author before it is
+	// published, so the form promises no immediate publication.
+	Reviewed bool
 }
 
 // ShowPageData is one rating, for its author.
@@ -316,6 +324,48 @@ type ShowPageData struct {
 	CanEdit, CanWithdraw   bool
 	MaxChars               int
 	BodyRequire            bool
+	// Reviewed says a new text is screened again before it replaces the one
+	// that is published.
+	Reviewed bool
+}
+
+// FindingRow is a passage the Screener pointed at: the words, and why.
+type FindingRow struct {
+	Quote, Reason string
+}
+
+// SubmissionRow is a round of the gate as the review screen shows it.
+type SubmissionRow struct {
+	ID              string
+	State, StateKey string
+	Original        string
+	Proposal        string
+	Reason          string
+	Score           int
+	ScoreText       string
+	Sent            string
+	Findings        []FindingRow
+	// Screening, Correction, Proposed and Ready say which state the round is in,
+	// for a view that draws one thing for each.
+	Screening, Correction, Proposed, Ready bool
+}
+
+// ReviewPageData is a rating whose text waits for the screening or for its
+// author: what was sent, what the Screener answered, and the forms that correct
+// the text or accept it.
+type ReviewPageData struct {
+	Screen
+	Rating     RatingRow
+	Subject    SubjectRow
+	Submission SubmissionRow
+	BackURL    string
+	// UpdateURL is where a corrected text posts, AcceptURL where the acceptance
+	// does and WithdrawURL where the author gives up; CanRevise, CanAccept and
+	// CanWithdraw say whether to draw each.
+	UpdateURL, AcceptURL, WithdrawURL string
+	CanRevise, CanAccept, CanWithdraw bool
+	MaxChars                          int
+	BodyRequire                       bool
 }
 
 // OwnerIndexPageData is the subjects the account owns, with their averages.
@@ -400,7 +450,7 @@ func StatusVariant(key string) string {
 	switch Status(key) {
 	case StatusRemoved:
 		return "destructive"
-	case StatusWithdrawn:
+	case StatusWithdrawn, StatusPending:
 		return "outline"
 	}
 	return "secondary"

@@ -192,10 +192,21 @@ func (s *RatingService) Find(ctx context.Context, actor security.Subject, id str
 	if err != nil {
 		return RatingDetail{}, err
 	}
-	return RatingDetail{
+	detail := RatingDetail{
 		Rating: ratingViewOf(r), Subject: subject, Summary: summary,
 		CanEdit: r.CanEdit(s.now(), s.cfg.EditWindow), CanWithdraw: r.CanWithdraw(),
-	}, nil
+	}
+	if s.cfg.Screener != nil {
+		round, err := s.openedRound(ctx, g, r.ID)
+		if err != nil {
+			return RatingDetail{}, err
+		}
+		if round != nil {
+			view := submissionViewOf(round)
+			detail.Submission = &view
+		}
+	}
+	return detail, nil
 }
 
 // seen loads a rating the viewer reads, and asks the policy a second time about
@@ -272,9 +283,13 @@ func (c *core) rateable(ctx context.Context, g security.Grant, actor security.Su
 	return subject, nil
 }
 
-// Create writes the account's rating of a subject, in the account's own space,
-// published at once. An account rates a subject once: a second rating is
-// refused, unless the first was withdrawn, in which case it is written over.
+// Create writes the account's rating of a subject, in the account's own space.
+// An account rates a subject once: a second rating is refused, unless the first
+// was withdrawn, in which case it is written over.
+//
+// It is published at once, unless the application configured a Screener and the
+// rating has a text: the rating is then pending, its text is screened, and
+// nothing is published until its author accepts it (Accept).
 func (s *RatingService) Create(ctx context.Context, actor security.Subject, ref Ref, in RateRequest) (*Rating, error) {
 	if !ref.Valid() {
 		return nil, ErrNotFound
@@ -292,58 +307,86 @@ func (s *RatingService) Create(ctx context.Context, actor security.Subject, ref 
 	}
 	who := s.person(ctx, data.Tenant(g), actor.ID)
 	now := s.now()
+	text := body(in.Body)
+	gated := s.gates(text)
 	var written *Rating
+	var round *Submission
 	err = database.Transaction(ctx, s.db, func(ctx context.Context) error {
 		existing, err := Ratings(s.db).Where("subject_type", "=", ref.Type).Where("subject_id", "=", ref.ID).First(ctx, g)
 		if err != nil {
 			return err
 		}
+		var row *Rating
 		switch {
 		case existing != nil && existing.CanRenew():
-			if err := existing.Renew(in.Score, body(in.Body), actor.ID, who.Name, now); err != nil {
+			if gated {
+				err = existing.Hold(in.Score, actor.ID, who.Name, now)
+			} else {
+				err = existing.Renew(in.Score, text, actor.ID, who.Name, now)
+			}
+			if err != nil {
 				return err
 			}
-			if _, err := existing.Save(ctx, g); err != nil {
-				return err
-			}
-			written = existing
-			return nil
+			row = existing
 		case existing != nil && existing.Status == StatusRemoved:
 			return s.labels.invalid("score", "rating_removed")
 		case existing != nil:
 			return s.labels.invalid("score", "already_rated")
+		default:
+			if row, err = Ratings(s.db).New(); err != nil {
+				return err
+			}
+			if row.ID, err = data.NewID(); err != nil {
+				return err
+			}
+			row.TenantID = data.Tenant(g)
+			row.SubjectType, row.SubjectID = ref.Type, ref.ID
+			row.AuthorID, row.AuthorName = actor.ID, who.Name
+			row.Score, row.Body = in.Score, text
+			row.Status = StatusPublished
+			if gated {
+				row.Body, row.Status = "", StatusPending
+			}
+			row.CreatedAt, row.UpdatedAt = now, now
 		}
-		row, err := Ratings(s.db).New()
-		if err != nil {
-			return err
-		}
-		if row.ID, err = data.NewID(); err != nil {
-			return err
-		}
-		row.TenantID = data.Tenant(g)
-		row.SubjectType, row.SubjectID = ref.Type, ref.ID
-		row.AuthorID, row.AuthorName = actor.ID, who.Name
-		row.Score, row.Body = in.Score, body(in.Body)
-		row.Status = StatusPublished
-		row.CreatedAt, row.UpdatedAt = now, now
 		if _, err := row.Save(ctx, g); err != nil {
 			return err
 		}
 		written = row
-		return nil
+		if gated {
+			round, err = s.openRound(ctx, g, actor, row, in.Score, text, now)
+		}
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.record(ctx, g, actor, ActivityRatingCreated, written.ID, ref, map[string]any{"score": written.Score}); err != nil {
-		return nil, err
+	if !gated {
+		if err := s.record(ctx, g, actor, ActivityRatingCreated, written.ID, ref, map[string]any{"score": written.Score}); err != nil {
+			return nil, err
+		}
+		return written, nil
 	}
-	return written, nil
+	return written, s.afterSending(ctx, g, actor, written, round)
+}
+
+// afterSending records that a text was sent and asks the Screener about it.
+func (c *core) afterSending(ctx context.Context, g security.Grant, actor security.Subject, r *Rating, round *Submission) error {
+	if err := c.record(ctx, g, actor, ActivityRatingSubmitted, r.ID, r.Subject(), map[string]any{"round": round.ID, "previous": round.PreviousID}); err != nil {
+		return err
+	}
+	return c.screenRound(ctx, g, actor, r, round)
 }
 
 // Update changes the stars and the text of a rating the account wrote. A rating
 // under review, one the moderation took down and one past Config.EditWindow
 // take no change.
+//
+// With a Screener, a new text goes through the gate like the first one: the
+// rating keeps the text that is published, the new one is screened, and it
+// replaces it only when its author accepts it (Accept). A rating that is still
+// pending takes the same call to send its text again. Changes that publish no
+// new text -- the stars alone, or the text taken out -- are made at once.
 func (s *RatingService) Update(ctx context.Context, actor security.Subject, id string, in RateRequest) (*Rating, error) {
 	if errs := s.validateRate(in); errs.Any() {
 		return nil, errs
@@ -356,17 +399,78 @@ func (s *RatingService) Update(ctx context.Context, actor security.Subject, id s
 	if err != nil {
 		return nil, err
 	}
+	text := body(in.Body)
+	if s.cfg.Screener != nil && r.Status == StatusPending {
+		return s.resend(ctx, g, actor, r, in.Score, text)
+	}
 	from := r.Score
-	if err := r.Revise(in.Score, body(in.Body), s.now(), s.cfg.EditWindow); err != nil {
+	if !r.CanEdit(s.now(), s.cfg.EditWindow) {
 		return nil, s.notEditable(r)
 	}
-	if _, err := r.Save(ctx, g); err != nil {
+	if s.gates(text) && text != r.Body {
+		return s.resend(ctx, g, actor, r, in.Score, text)
+	}
+	err = database.Transaction(ctx, s.db, func(ctx context.Context) error {
+		if err := r.Revise(in.Score, text, s.now(), s.cfg.EditWindow); err != nil {
+			return s.notEditable(r)
+		}
+		if _, err := r.Save(ctx, g); err != nil {
+			return err
+		}
+		if s.cfg.Screener != nil {
+			_, err := s.closeOpenRound(ctx, g, r.ID, SubmissionRevised, s.now())
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	if err := s.record(ctx, g, actor, ActivityRatingUpdated, r.ID, r.Subject(), map[string]any{"from": from, "to": r.Score}); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// resend sends a text through the gate again: the rating that is pending, or the
+// one that is published and gets a new text. The round that was open is closed
+// as replaced and a new one is written. A pending rating whose text was taken
+// out has nothing left to screen and is published with its stars alone.
+func (s *RatingService) resend(ctx context.Context, g security.Grant, actor security.Subject, r *Rating, score int, text string) (*Rating, error) {
+	now := s.now()
+	if text == "" {
+		err := database.Transaction(ctx, s.db, func(ctx context.Context) error {
+			if err := r.Publish(score, "", now); err != nil {
+				return s.notEditable(r)
+			}
+			if _, err := r.Save(ctx, g); err != nil {
+				return err
+			}
+			_, err := s.closeOpenRound(ctx, g, r.ID, SubmissionRevised, now)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		return r, s.record(ctx, g, actor, ActivityRatingCreated, r.ID, r.Subject(), map[string]any{"score": r.Score})
+	}
+	var round *Submission
+	err := database.Transaction(ctx, s.db, func(ctx context.Context) error {
+		var err error
+		if r.Status == StatusPending {
+			r.Score, r.UpdatedAt = score, now
+			_, err = r.Save(ctx, g)
+			if err != nil {
+				return err
+			}
+		}
+		round, err = s.openRound(ctx, g, actor, r, score, text, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r, s.afterSending(ctx, g, actor, r, round)
 }
 
 // Withdraw deletes what the account wrote. The text is gone, the stars stop
@@ -381,10 +485,21 @@ func (s *RatingService) Withdraw(ctx context.Context, actor security.Subject, id
 	if err != nil {
 		return err
 	}
-	if err := r.Withdraw(s.now()); err != nil {
+	now := s.now()
+	if err := r.Withdraw(now); err != nil {
 		return s.notEditable(r)
 	}
-	if _, err := r.Save(ctx, g); err != nil {
+	err = database.Transaction(ctx, s.db, func(ctx context.Context) error {
+		if _, err := r.Save(ctx, g); err != nil {
+			return err
+		}
+		if s.cfg.Screener != nil {
+			_, err := s.closeOpenRound(ctx, g, r.ID, SubmissionWithdrawn, now)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	return s.record(ctx, g, actor, ActivityRatingWithdrawn, r.ID, r.Subject(), nil)

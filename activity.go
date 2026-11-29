@@ -22,6 +22,9 @@ const ActivityRefType = "rating"
 // act happened, who did it and what it changed are what the log keeps, and what
 // was said stays where the side that may read it reads it.
 const (
+	ActivityRatingSubmitted  = "rating.submitted"
+	ActivityRatingScreened   = "rating.screened"
+	ActivityRatingAccepted   = "rating.accepted"
 	ActivityRatingCreated    = "rating.created"
 	ActivityRatingUpdated    = "rating.updated"
 	ActivityRatingWithdrawn  = "rating.withdrawn"

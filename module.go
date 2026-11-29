@@ -24,6 +24,7 @@
 //	model.go       -> the entities, their own rules, and what they may answer with
 //	policy.go      -> who may do what: the author, the owner, the moderation
 //	service.go     -> the author's use cases, and what the three services share
+//	review.go      -> the optional gate before publication, when a Screener is set
 //	owner.go       -> the owner's use cases
 //	moderation.go  -> the moderation's use cases
 //	grants.go      -> the one place a Grant is scoped to the tenant of a row
@@ -259,6 +260,12 @@ func (m *Module) Boot(context.Context) error {
 	}
 	var missing []string
 	for _, name := range ViewNames() {
+		// The screen of the gate is asked for only when a Screener is configured,
+		// so an application that published the views before it existed boots as it
+		// always did.
+		if name == ViewReview && m.cfg.Screener == nil {
+			continue
+		}
 		if !registered[name] {
 			missing = append(missing, name)
 		}

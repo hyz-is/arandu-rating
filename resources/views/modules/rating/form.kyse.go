@@ -31,7 +31,11 @@ func averageStars(data FormData) components.RatingProps {
 
 	<header class="mt-3">
 		<h1 class="text-2xl font-semibold tracking-tight break-words">{{ .Labels.T("screen.form_title") }}</h1>
-		<p class="text-muted-foreground mt-1 max-w-prose text-sm">{{ .Labels.T("screen.form_lead") }}</p>
+		@if(.Reviewed)
+			<p class="text-muted-foreground mt-1 max-w-prose text-sm">{{ .Labels.T("screen.form_lead_review") }}</p>
+		@else
+			<p class="text-muted-foreground mt-1 max-w-prose text-sm">{{ .Labels.T("screen.form_lead") }}</p>
+		@endif
 	</header>
 
 	<div class="card mt-6 grid gap-2 p-5">
@@ -61,7 +65,11 @@ func averageStars(data FormData) components.RatingProps {
 		{!! components.Rating(components.RatingProps{Name: "score", Label: .Labels.T("field.score"), Required: true, OptionLabels: .Labels.StarNames(), Hint: .Labels.T("screen.score_hint"), Page: .Form()}) !!}
 		{!! components.Textarea(components.TextareaProps{Name: "body", Label: .Labels.T("field.body"), Hint: .CharsHint(.MaxChars, .BodyRequire), Rows: 6, Required: .BodyRequire, Page: .Form()}) !!}
 		<div class="flex flex-wrap items-center gap-2">
-			{!! components.Button(components.ButtonProps{Label: .Labels.T("control.send"), Type: "submit"}) !!}
+			@if(.Reviewed)
+				{!! components.Button(components.ButtonProps{Label: .Labels.T("control.send_review"), Type: "submit"}) !!}
+			@else
+				{!! components.Button(components.ButtonProps{Label: .Labels.T("control.send"), Type: "submit"}) !!}
+			@endif
 			<a class="btn" data-variant="outline" href="{{ .BackURL }}">{{ .Labels.T("control.cancel") }}</a>
 		</div>
 	</form>

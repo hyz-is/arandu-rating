@@ -51,7 +51,27 @@
         "new_body_hint": "Only for correcting the text. Take out the offending part and keep the rest.",
         "note_hint": "Required. The author reads this justification when the rating is removed or corrected.",
         "details": "Details",
-        "chars_hint_required": "Up to :max characters."
+        "chars_hint_required": "Up to :max characters.",
+        "form_lead_review": "Give one to five stars and, if you like, say what you thought. The text is checked before it is published, and nothing goes out until you accept it.",
+        "edit_review_hint": "A new text is checked again before it replaces the published one, and only goes out when you accept it.",
+        "review_title": "Rating to publish",
+        "review_screening_title": "The text has not been checked yet",
+        "review_screening_lead": "Nothing was published. The check did not finish: send the text again below.",
+        "review_correction_title": "Some passages need correcting",
+        "review_correction_lead": "Nothing was published. Correct the passages below and send the text again. Nobody changes what you wrote.",
+        "review_proposed_title": "A rewrite is offered",
+        "review_proposed_lead": "Nothing was published. Accept the suggested text, or correct your own and send it again.",
+        "review_ready_title": "Nothing to take out",
+        "review_ready_lead": "Nothing was published yet. It goes out only when you accept it.",
+        "review_published_now": "Published now",
+        "review_original": "Your text",
+        "review_sent": "Sent at",
+        "review_findings_title": "Passages to correct",
+        "review_proposal": "Suggested text",
+        "review_accept_proposal_lead": "Accepting publishes the suggested text and the stars you gave, in your name.",
+        "review_accept_text_lead": "Accepting publishes your text and the stars you gave.",
+        "review_edit_title": "Correct the text",
+        "review_edit_lead": "Change the text or the stars and send it again. It is checked again before anything is published."
     },
     "control": {
         "back": "Back",
@@ -70,7 +90,11 @@
         "search_label": "Search :label",
         "choose": "Choose",
         "decide": "Record decision",
-        "keep_score": "Keep the stars"
+        "keep_score": "Keep the stars",
+        "accept_proposal": "Accept the suggestion and publish",
+        "accept_text": "Publish the rating",
+        "send_again": "Send for checking",
+        "send_review": "Send for checking"
     },
     "field": {
         "subject": "Subject",
@@ -100,7 +124,8 @@
     "status": {
         "published": "Published",
         "removed": "Removed by moderation",
-        "withdrawn": "Deleted"
+        "withdrawn": "Deleted",
+        "pending": "Waiting to be published"
     },
     "report_status": {
         "open": "Open",
@@ -182,7 +207,9 @@
         "already_reported": "This rating was already reported and is waiting for the moderation's decision.",
         "decided": "This report was already decided.",
         "rating_changed": "The rating is no longer published and does not take that decision.",
-        "unchanged": "The corrected text is the same as the current one. Change it, or choose another decision."
+        "unchanged": "The corrected text is the same as the current one. Change it, or choose another decision.",
+        "not_ready": "This text still needs correcting or has not been checked. Send it again before accepting.",
+        "round_stale": "The rating changed after you sent this text. Send the text again."
     },
     "activity": {
         "rating_created": "Rating of :subject published",
@@ -191,6 +218,18 @@
         "rating_reported": "Rating of :subject reported",
         "rating_removed": "Rating of :subject removed by the moderation",
         "rating_altered": "Rating of :subject corrected by the moderation",
-        "rating_report_dismissed": "Report on the rating of :subject dismissed"
+        "rating_report_dismissed": "Report on the rating of :subject dismissed",
+        "rating_submitted": "Text of the rating of :subject sent for checking",
+        "rating_screened": "Text of the rating of :subject checked",
+        "rating_accepted": "Text of the rating of :subject accepted by its author"
+    },
+    "submission_state": {
+        "screening": "Being checked",
+        "correction": "Needs correction",
+        "proposed": "Suggestion offered",
+        "ready": "Waiting for your acceptance",
+        "published": "Published",
+        "revised": "Replaced by another text",
+        "withdrawn": "Discarded"
     }
 }

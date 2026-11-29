@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	fhttp "github.com/arandu-io/framework/http"
+	"github.com/arandu-io/framework/security"
 )
 
 // The handlers are thin on purpose: read the input, ask the service, answer. No
@@ -38,6 +39,7 @@ func (m *Module) handlers() map[string]func(*fhttp.Context) error {
 		"rating.show":     m.show,
 		"rating.update":   m.update,
 		"rating.withdraw": m.withdraw,
+		"rating.accept":   m.accept,
 
 		"rating.owner.index":       m.ownerIndex,
 		"rating.owner.subject":     m.ownerSubject,
@@ -141,7 +143,7 @@ func (m *Module) store(ctx *fhttp.Context) error {
 		return err
 	}
 	if ctx.WantsJSON() {
-		return ctx.JSON(stdhttp.StatusCreated, fieldsResource(authorFields(ratingViewOf(record))))
+		return ctx.JSON(stdhttp.StatusCreated, m.ratingResource(ctx, who, record))
 	}
 	return ctx.Redirect(m.URLs().Show(record.ID))
 }
@@ -156,7 +158,17 @@ func (m *Module) show(ctx *fhttp.Context) error {
 	if ctx.WantsJSON() {
 		out := fieldsResource(authorFields(detail.Rating))
 		out["subject"] = subjectFields(detail.Subject, detail.Summary)
+		if detail.Submission != nil {
+			out["submission"] = submissionFields(*detail.Submission)
+		}
 		return ctx.JSON(stdhttp.StatusOK, out)
+	}
+	if detail.Submission != nil {
+		sc, err := m.screen(ctx, who, "screen.review_title", false)
+		if err != nil {
+			return err
+		}
+		return ctx.View(ViewReview, m.reviewPage(ctx, sc, who, detail))
 	}
 	sc, err := m.screen(ctx, who, "screen.show_title", false)
 	if err != nil {
@@ -173,9 +185,37 @@ func (m *Module) update(ctx *fhttp.Context) error {
 		return err
 	}
 	if ctx.WantsJSON() {
-		return ctx.JSON(stdhttp.StatusOK, fieldsResource(authorFields(ratingViewOf(record))))
+		return ctx.JSON(stdhttp.StatusOK, m.ratingResource(ctx, who, record))
 	}
 	return ctx.Redirect(m.URLs().Show(record.ID))
+}
+
+// accept publishes the text the screening cleared or rewrote, for its author.
+func (m *Module) accept(ctx *fhttp.Context) error {
+	who, _ := ctx.User()
+	record, err := m.ratings.Accept(ctx.Ctx(), who, ctx.Param("id"))
+	if err != nil {
+		return err
+	}
+	if ctx.WantsJSON() {
+		return ctx.JSON(stdhttp.StatusOK, m.ratingResource(ctx, who, record))
+	}
+	return ctx.Redirect(m.URLs().Show(record.ID))
+}
+
+// ratingResource is a rating the author just wrote, as one response. With a
+// Screener it carries the round the text is in, so a client that sent a text
+// learns at once what the screening answered; the fields of the rating itself
+// are the same either way.
+func (m *Module) ratingResource(ctx *fhttp.Context, who security.Subject, record *Rating) fieldsResource {
+	out := fieldsResource(authorFields(ratingViewOf(record)))
+	if m.cfg.Screener == nil {
+		return out
+	}
+	if detail, err := m.ratings.Find(ctx.Ctx(), who, record.ID); err == nil && detail.Submission != nil {
+		out["submission"] = submissionFields(*detail.Submission)
+	}
+	return out
 }
 
 // withdraw deletes the author's rating.

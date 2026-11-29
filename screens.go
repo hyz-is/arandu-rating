@@ -162,7 +162,7 @@ func (m *Module) formPage(sc Screen, card SubjectCard, ref Ref) FormPageData {
 	u := m.URLs()
 	return FormPageData{
 		Screen: sc, Subject: sc.subjectRow(card.Subject, card.Summary, false), Action: u.Rate(ref), BackURL: u.Index(),
-		MaxChars: m.cfg.MaxBodyChars, BodyRequire: m.cfg.RequireBody,
+		MaxChars: m.cfg.MaxBodyChars, BodyRequire: m.cfg.RequireBody, Reviewed: m.cfg.Screener != nil,
 	}
 }
 
@@ -174,6 +174,34 @@ func (m *Module) showPage(ctx *fhttp.Context, sc Screen, who security.Subject, d
 		Subject: sc.subjectRow(d.Subject, d.Summary, false), BackURL: u.Index(),
 		UpdateURL: u.Update(d.Rating.ID), WithdrawURL: u.Withdraw(d.Rating.ID),
 		CanEdit:     d.CanEdit && m.allows(ctx, who, RatingUpdate, record),
+		CanWithdraw: d.CanWithdraw && m.allows(ctx, who, RatingDelete, record),
+		MaxChars:    m.cfg.MaxBodyChars, BodyRequire: m.cfg.RequireBody, Reviewed: m.cfg.Screener != nil,
+	}
+}
+
+// reviewPage is the screen of a rating whose text is in the gate.
+func (m *Module) reviewPage(ctx *fhttp.Context, sc Screen, who security.Subject, d RatingDetail) ReviewPageData {
+	u := m.URLs()
+	record := recordOf(d.Rating)
+	round := d.Submission
+	findings := make([]FindingRow, 0, len(round.Findings))
+	for _, f := range round.Findings {
+		findings = append(findings, FindingRow{Quote: f.Quote(round.Original), Reason: f.Reason})
+	}
+	pending := d.Rating.Status == StatusPending
+	return ReviewPageData{
+		Screen: sc, Rating: sc.ratingRow(RatingEntry{Rating: d.Rating, Subject: d.Subject}, u.Show(d.Rating.ID), ""),
+		Subject: sc.subjectRow(d.Subject, d.Summary, false), BackURL: u.Index(),
+		Submission: SubmissionRow{
+			ID: round.ID, State: sc.Labels.SubmissionState(round.State), StateKey: string(round.State),
+			Original: round.Original, Proposal: round.Proposal, Reason: round.Reason, Score: round.Score, ScoreText: strconv.Itoa(round.Score),
+			Sent: sc.When(round.CreatedAt), Findings: findings,
+			Screening: round.State == SubmissionScreening, Correction: round.State == SubmissionCorrection,
+			Proposed: round.State == SubmissionProposed, Ready: round.State == SubmissionReady,
+		},
+		UpdateURL: u.Update(d.Rating.ID), AcceptURL: u.Accept(d.Rating.ID), WithdrawURL: u.Withdraw(d.Rating.ID),
+		CanRevise:   (pending || d.CanEdit) && m.allows(ctx, who, RatingUpdate, record),
+		CanAccept:   round.Acceptable() && m.allows(ctx, who, RatingAccept, record),
 		CanWithdraw: d.CanWithdraw && m.allows(ctx, who, RatingDelete, record),
 		MaxChars:    m.cfg.MaxBodyChars, BodyRequire: m.cfg.RequireBody,
 	}

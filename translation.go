@@ -113,6 +113,11 @@ func (l Labels) has(key string) bool {
 // Status is the label of a rating's status.
 func (l Labels) Status(s Status) string { return l.T("status." + string(s)) }
 
+// SubmissionState is the label of where a round of the gate stands.
+func (l Labels) SubmissionState(s SubmissionState) string {
+	return l.T("submission_state." + string(s))
+}
+
 // ReportStatus is the label of a report's status.
 func (l Labels) ReportStatus(s ReportStatus) string { return l.T("report_status." + string(s)) }
 

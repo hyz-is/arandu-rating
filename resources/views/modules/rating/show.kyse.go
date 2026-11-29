@@ -68,6 +68,9 @@ func scoreStars(data ShowData) components.RatingProps {
 		<form class="card mt-6 grid gap-4 p-5" method="post" action="{{ .UpdateURL }}">
 			@csrf
 			<h2 class="text-base font-semibold">{{ .Labels.T("screen.edit_title") }}</h2>
+			@if(.Reviewed)
+				<p class="text-muted-foreground text-sm">{{ .Labels.T("screen.edit_review_hint") }}</p>
+			@endif
 			@if(.HasErrors())
 				<ul class="text-destructive grid gap-1 text-sm" role="alert">
 					@foreach(.All() as line)
