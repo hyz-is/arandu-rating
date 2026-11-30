@@ -13,7 +13,7 @@ import (
 // They are returned in the order their names sort in, which is the order they
 // apply in: the name carries the order, and nothing else decides it.
 func (m *Module) Migrations() []foundation.Migration {
-	return []foundation.Migration{createRatings{}, createRatingSubmissions{}}
+	return []foundation.Migration{createRatings{}, createRatingSubmissions{}, addReviewToRatingSubmissions{}}
 }
 
 // The migration is reversible, and the assertion is here rather than discovered
@@ -22,6 +22,7 @@ func (m *Module) Migrations() []foundation.Migration {
 var (
 	_ migrations.ReversibleMigration = createRatings{}
 	_ migrations.ReversibleMigration = createRatingSubmissions{}
+	_ migrations.ReversibleMigration = addReviewToRatingSubmissions{}
 )
 
 // createRatings is the two tables this module owns, and the indexes its
@@ -157,4 +158,39 @@ func (createRatingSubmissions) Up(ctx context.Context, conn migrations.Connectio
 // Down drops the table, which takes its indexes with it.
 func (createRatingSubmissions) Down(ctx context.Context, conn migrations.Connection) error {
 	return conn.Schema().DropIfExists(ctx, submissionsTable)
+}
+
+// addReviewToRatingSubmissions adds what a request for a person's review keeps
+// on a round: the author's note and when they asked, and who on the moderation
+// decided, when, and what they wrote. The queue of requests reads by state,
+// oldest first, so it has its own index.
+type addReviewToRatingSubmissions struct{ migrations.BaseMigration }
+
+// GetName is the migration's identity, and it carries the order.
+func (addReviewToRatingSubmissions) GetName() string {
+	return "20261130_0001_add_review_to_rating_submissions"
+}
+
+// Up adds the columns and the index of the queue.
+func (addReviewToRatingSubmissions) Up(ctx context.Context, conn migrations.Connection) error {
+	return conn.Schema().Table(ctx, submissionsTable, func(table *schema.Blueprint) {
+		table.Text("review_note").Default("")
+		table.Timestamp("review_requested_at").Nullable()
+		table.String("decided_by", maxIdentifierLen).Default("")
+		table.Timestamp("decided_at").Nullable()
+		table.Text("decision_note").Default("")
+		table.Index([]string{"state", "review_requested_at", "id"}, "rating_submissions_review_idx")
+	})
+}
+
+// Down drops the index and the columns. A rollback that already dropped the
+// table, as one in declaration order does, leaves nothing to take back.
+func (addReviewToRatingSubmissions) Down(ctx context.Context, conn migrations.Connection) error {
+	if has, err := conn.Schema().HasTable(ctx, submissionsTable); err != nil || !has {
+		return err
+	}
+	return conn.Schema().Table(ctx, submissionsTable, func(table *schema.Blueprint) {
+		table.DropIndex("rating_submissions_review_idx")
+		table.DropColumn("review_note", "review_requested_at", "decided_by", "decided_at", "decision_note")
+	})
 }

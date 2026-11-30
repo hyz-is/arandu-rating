@@ -98,3 +98,49 @@ var ReportColumns = []any{
 	"reason", "status", "outcome", "decided_by", "decided_by_name", "decided_at", "decision_note",
 	"score_before", "body_before", "score_after", "body_after", "created_at", "updated_at",
 }
+
+// Submission is a row of the rounds table, of any tenant: the rounds an author
+// asked a person on the moderation to look at. It declares the columns the queue
+// shows.
+type Submission struct {
+	model.Model
+
+	ID                string     `db:"id"`
+	TenantID          string     `db:"tenant_id"`
+	RatingID          string     `db:"rating_id"`
+	PreviousID        string     `db:"previous_id"`
+	AuthorID          string     `db:"author_id"`
+	State             string     `db:"state"`
+	Score             int        `db:"score"`
+	OriginalBody      string     `db:"original_body"`
+	ProposalBody      string     `db:"proposal_body"`
+	AcceptedBody      string     `db:"accepted_body"`
+	Reason            string     `db:"reason"`
+	Findings          string     `db:"findings"`
+	ScreenedAt        *time.Time `db:"screened_at"`
+	AcceptedBy        string     `db:"accepted_by"`
+	AcceptedAt        *time.Time `db:"accepted_at"`
+	ReviewNote        string     `db:"review_note"`
+	ReviewRequestedAt *time.Time `db:"review_requested_at"`
+	DecidedBy         string     `db:"decided_by"`
+	DecidedAt         *time.Time `db:"decided_at"`
+	DecisionNote      string     `db:"decision_note"`
+	CreatedAt         time.Time  `db:"created_at"`
+	UpdatedAt         time.Time  `db:"updated_at"`
+}
+
+// submissionTable is the rounds table, Global.
+var submissionTable = model.NewTable(model.TableSpec{
+	Name:         "rating_submissions",
+	New:          func() model.Entity { return new(Submission) },
+	ManualKey:    true,
+	NoTimestamps: true,
+	Global:       true,
+})
+
+// SubmissionColumns are the columns Submission reads.
+var SubmissionColumns = []any{
+	"id", "tenant_id", "rating_id", "previous_id", "author_id", "state", "score", "original_body", "proposal_body",
+	"accepted_body", "reason", "findings", "screened_at", "accepted_by", "accepted_at", "review_note",
+	"review_requested_at", "decided_by", "decided_at", "decision_note", "created_at", "updated_at",
+}

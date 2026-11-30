@@ -461,6 +461,20 @@ func (r *Rating) Remove(by, note string, now time.Time) error {
 	return nil
 }
 
+// TakeDown takes the rating down with no report to decide: a published one, or a
+// pending one whose text never went out. The moderator's note is what the author
+// reads. A rating with a report open is decided through the report.
+func (r *Rating) TakeDown(by, note string, now time.Time) error {
+	if r.Status != StatusPublished && r.Status != StatusPending || bool(r.UnderReview) {
+		return fmt.Errorf("rating: %s is %s and cannot be taken down", r.ID, r.Status)
+	}
+	now = now.UTC()
+	r.Status = StatusRemoved
+	r.ModerationNote, r.ModeratedAt, r.ModeratedBy = note, &now, by
+	r.UpdatedAt = now
+	return nil
+}
+
 // Alter corrects the text, and the stars only when score is not zero; the
 // rating stays published. The report on it is closed by the same act.
 func (r *Rating) Alter(body string, score int, by, note string, now time.Time) error {
@@ -625,19 +639,31 @@ const (
 	SubmissionRevised SubmissionState = "revised"
 	// SubmissionWithdrawn is a round that ended with its rating deleted.
 	SubmissionWithdrawn SubmissionState = "withdrawn"
+	// SubmissionReview is a round whose author asked for a person on the team to
+	// look at it, because the screening barred it or did not finish. It waits for
+	// the moderation's decision.
+	SubmissionReview SubmissionState = "review"
+	// SubmissionRejected is a round the moderation declined to publish, with the
+	// reason it wrote for the author.
+	SubmissionRejected SubmissionState = "rejected"
 )
+
+// AcceptedByScreening is what the accepted-by field of a round holds when the
+// text was published by the screening itself, because it found nothing to take
+// out, and no person accepted it.
+const AcceptedByScreening = "screening"
 
 // SubmissionStates are every state, in the order the sentences list them.
 var SubmissionStates = []SubmissionState{
 	SubmissionScreening, SubmissionCorrection, SubmissionProposed, SubmissionReady,
-	SubmissionPublished, SubmissionRevised, SubmissionWithdrawn,
+	SubmissionPublished, SubmissionRevised, SubmissionWithdrawn, SubmissionReview, SubmissionRejected,
 }
 
-// Open reports whether the round still waits for something: the Screener or its
-// author.
+// Open reports whether the round still waits for something: the Screener, its
+// author or the moderation.
 func (s SubmissionState) Open() bool {
 	switch s {
-	case SubmissionScreening, SubmissionCorrection, SubmissionProposed, SubmissionReady:
+	case SubmissionScreening, SubmissionCorrection, SubmissionProposed, SubmissionReady, SubmissionReview:
 		return true
 	}
 	return false
@@ -692,6 +718,17 @@ type Submission struct {
 	// AcceptedBy is the author who accepted, and AcceptedAt when.
 	AcceptedBy string     `db:"accepted_by"`
 	AcceptedAt *time.Time `db:"accepted_at"`
+
+	// ReviewNote is what the author wrote when they asked for a person to look at
+	// the round, and ReviewRequestedAt when.
+	ReviewNote        string     `db:"review_note"`
+	ReviewRequestedAt *time.Time `db:"review_requested_at"`
+
+	// DecidedBy, DecidedAt and DecisionNote are who on the moderation decided the
+	// requested review, when, and what the author reads of it.
+	DecidedBy    string     `db:"decided_by"`
+	DecidedAt    *time.Time `db:"decided_at"`
+	DecisionNote string     `db:"decision_note"`
 
 	// OpenFor is the rating's identifier while the round is open and NULL once
 	// it closed. A unique index on it is what lets a rating have one open round:
@@ -779,12 +816,68 @@ func (s *Submission) Accept(by string, now time.Time) error {
 	if !ok {
 		return fmt.Errorf("rating: round %s is %s and has no text to accept", s.ID, s.State)
 	}
+	return s.Publish(text, by, now)
+}
+
+// Publish closes an open round as published with the text that goes out, and
+// says who cleared it: the author who accepted, the member of the moderation who
+// approved the review, or AcceptedByScreening when the screening found nothing.
+func (s *Submission) Publish(text, by string, now time.Time) error {
+	if !s.IsOpen() {
+		return fmt.Errorf("rating: round %s is %s and is already closed", s.ID, s.State)
+	}
 	now = now.UTC()
 	s.State = SubmissionPublished
 	s.AcceptedBody, s.AcceptedBy, s.AcceptedAt = text, by, &now
 	s.OpenFor = nil
 	s.UpdatedAt = now
 	return nil
+}
+
+// CanRequestReview reports whether the author may ask a person to look at the
+// round: the screening barred the text, offered a rewrite the author does not
+// want, or did not finish. A round that was cleared is accepted, not reviewed,
+// and one already asked for is waiting.
+func (s Submission) CanRequestReview() bool {
+	switch s.State {
+	case SubmissionScreening, SubmissionCorrection, SubmissionProposed:
+		return true
+	}
+	return false
+}
+
+// RequestReview puts the round in front of the moderation, with the note the
+// author wrote, which may be empty.
+func (s *Submission) RequestReview(note string, now time.Time) error {
+	if !s.CanRequestReview() {
+		return fmt.Errorf("rating: round %s is %s and cannot be put in front of the moderation", s.ID, s.State)
+	}
+	now = now.UTC()
+	s.State = SubmissionReview
+	s.ReviewNote, s.ReviewRequestedAt = note, &now
+	s.UpdatedAt = now
+	return nil
+}
+
+// Reject closes a round in review without publishing it, with the reason the
+// moderation wrote for the author.
+func (s *Submission) Reject(by, note string, now time.Time) error {
+	if s.State != SubmissionReview {
+		return fmt.Errorf("rating: round %s is %s and is not waiting for the moderation", s.ID, s.State)
+	}
+	now = now.UTC()
+	s.State = SubmissionRejected
+	s.DecidedBy, s.DecidedAt, s.DecisionNote = by, &now, note
+	s.OpenFor = nil
+	s.UpdatedAt = now
+	return nil
+}
+
+// Decide records who on the moderation approved a review and what they wrote,
+// beside the publication Publish makes.
+func (s *Submission) Decide(by, note string, now time.Time) {
+	now = now.UTC()
+	s.DecidedBy, s.DecidedAt, s.DecisionNote = by, &now, note
 }
 
 // Close ends the round without a publication: replaced by another text, or
@@ -819,6 +912,31 @@ type SubmissionView struct {
 	AcceptedBy string
 	AcceptedAt *time.Time
 	CreatedAt  time.Time
+
+	// ReviewNote and ReviewRequestedAt are the author's request for a person to
+	// look at the round; DecidedBy, DecidedAt and DecisionNote what the
+	// moderation answered.
+	ReviewNote        string
+	ReviewRequestedAt *time.Time
+	DecidedBy         string
+	DecidedAt         *time.Time
+	DecisionNote      string
+}
+
+// AutoPublished says the screening published the text itself, because it found
+// nothing to take out, and no person accepted it.
+func (v SubmissionView) AutoPublished() bool {
+	return v.State == SubmissionPublished && v.AcceptedBy == AcceptedByScreening
+}
+
+// CanRequestReview says the author may ask for a person on the team to look at
+// the round.
+func (v SubmissionView) CanRequestReview() bool {
+	switch v.State {
+	case SubmissionScreening, SubmissionCorrection, SubmissionProposed:
+		return true
+	}
+	return false
 }
 
 // Acceptable says whether the author may accept the round: the Screener cleared
@@ -836,8 +954,27 @@ func submissionViewOf(s *Submission) SubmissionView {
 		ID: s.ID, RatingID: s.RatingID, PreviousID: s.PreviousID, State: s.State, Score: s.Score,
 		Original: s.OriginalBody, Proposal: s.ProposalBody, Accepted: s.AcceptedBody, Reason: s.Reason,
 		Findings: s.FindingList(), ScreenedAt: s.ScreenedAt, AcceptedBy: s.AcceptedBy, AcceptedAt: s.AcceptedAt,
-		CreatedAt: s.CreatedAt,
+		CreatedAt: s.CreatedAt, ReviewNote: s.ReviewNote, ReviewRequestedAt: s.ReviewRequestedAt,
+		DecidedBy: s.DecidedBy, DecidedAt: s.DecidedAt, DecisionNote: s.DecisionNote,
 	}
+}
+
+// submissionViewOfPlatform snapshots a round the moderation's queue read.
+func submissionViewOfPlatform(s *platform.Submission) SubmissionView {
+	if s == nil {
+		return SubmissionView{}
+	}
+	view := SubmissionView{
+		ID: s.ID, RatingID: s.RatingID, PreviousID: s.PreviousID, State: SubmissionState(s.State), Score: s.Score,
+		Original: s.OriginalBody, Proposal: s.ProposalBody, Accepted: s.AcceptedBody, Reason: s.Reason,
+		ScreenedAt: s.ScreenedAt, AcceptedBy: s.AcceptedBy, AcceptedAt: s.AcceptedAt, CreatedAt: s.CreatedAt,
+		ReviewNote: s.ReviewNote, ReviewRequestedAt: s.ReviewRequestedAt,
+		DecidedBy: s.DecidedBy, DecidedAt: s.DecidedAt, DecisionNote: s.DecisionNote,
+	}
+	if s.Findings != "" {
+		_ = json.Unmarshal([]byte(s.Findings), &view.Findings)
+	}
+	return view
 }
 
 // Summary is what the published ratings of a subject add up to.
@@ -1039,6 +1176,11 @@ func submissionFields(v SubmissionView) map[string]any {
 		"accepted_by": v.AcceptedBy,
 		"accepted_at": timeField(v.AcceptedAt),
 		"created_at":  v.CreatedAt.UTC().Format(time.RFC3339),
+
+		"review_note":         v.ReviewNote,
+		"review_requested_at": timeField(v.ReviewRequestedAt),
+		"decision_note":       v.DecisionNote,
+		"decided_at":          timeField(v.DecidedAt),
 	}
 }
 
