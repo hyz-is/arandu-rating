@@ -27,6 +27,7 @@
 //	review.go      -> the optional gate before publication, when a Screener is set
 //	owner.go       -> the owner's use cases
 //	moderation.go  -> the moderation's use cases
+//	public.go      -> what anybody reads of what is published
 //	grants.go      -> the one place a Grant is scoped to the tenant of a row
 //	activity.go    -> what is recorded in arandu-activitylog, and what is told
 //	handlers.go    -> the controllers of the three sides
@@ -72,6 +73,7 @@ type Module struct {
 	ratings    *RatingService
 	owner      *OwnerService
 	moderation *ModerationService
+	public     *PublicService
 	sessions   *security.SessionStore
 }
 
@@ -108,6 +110,7 @@ func New(cfg Config, db *data.DB, sessions *security.SessionStore) (*Module, err
 		ratings:    NewRatingService(db, cfg),
 		owner:      NewOwnerService(db, cfg),
 		moderation: NewModerationService(db, cfg),
+		public:     NewPublicService(db, cfg),
 		sessions:   sessions,
 	}, nil
 }
@@ -131,6 +134,11 @@ func (m *Module) Owner() *OwnerService { return m.owner }
 // from its own code. Every method asks ModerationPolicy, so handing it out
 // opens nothing.
 func (m *Module) Moderation() *ModerationService { return m.moderation }
+
+// Public is what anybody reads of a subject's ratings, for an application that
+// draws a public page from its own code. It answers for a guest, and every
+// method asks PublicPolicy, so handing it out opens only what is published.
+func (m *Module) Public() *PublicService { return m.public }
 
 // URLs are the addresses of the routes, for an application that links to them:
 // a menu, an e-mail, the page of a subject.

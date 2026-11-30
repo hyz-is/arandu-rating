@@ -88,8 +88,8 @@ func TestTheTwoSetsOfActionsAreApart(t *testing.T) {
 			t.Errorf("%s is not named after the package", action)
 		}
 	}
-	if len(everyAction) != 12 {
-		t.Errorf("%d actions are declared; the release notes name twelve", len(everyAction))
+	if len(everyAction) != 13 {
+		t.Errorf("%d actions are declared; the release notes name thirteen", len(everyAction))
 	}
 }
 
@@ -331,6 +331,37 @@ func TestTheGrantsOfReadingOnlyReadAndWhatWritesWrites(t *testing.T) {
 	}
 }
 
+func TestThePublicPolicyOpensOneReadAndNothingElse(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	policy := rating.PublicPolicy{}
+	for name, who := range map[string]security.Subject{
+		"a guest":                 security.Guest("site"),
+		"a signed-in subject":     granted("acme", "user-1"),
+		"an administrator":        administrator("acme"),
+		"a member of the team":    granted("platform", "team-1", rating.TeamActions()...),
+		"an owner of the subject": granted("globex", "gil", rating.RatingViewSubject),
+	} {
+		g, err := security.Authorize(ctx, policy, who, rating.RatingViewPublished, rating.Target{})
+		if err != nil {
+			t.Errorf("%s was refused the public reading: %v", name, err)
+			continue
+		}
+		if auth.Writable(g) == nil {
+			t.Errorf("the Grant of the public reading for %s is writable", name)
+		}
+		for _, action := range everyAction {
+			if _, err := security.Authorize(ctx, policy, who, action, rating.Target{}); !errors.Is(err, security.ErrForbidden) {
+				t.Errorf("the public policy allowed %s to %s: %v", action, name, err)
+			}
+		}
+	}
+	if slices.Contains(everyAction, rating.RatingViewPublished) {
+		t.Error("the public reading is in the actions an organization grants or the team holds, and nobody grants it")
+	}
+}
+
 // nilHandle is a handle over no database.
 //
 // Any statement issued through it panics, which is what makes these tests
@@ -356,16 +387,17 @@ func TestTheServicesRefuseBeforeReachingTheModel(t *testing.T) {
 	stars := rating.RateRequest{Score: 4, Body: "bom"}
 
 	for name, err := range map[string]error{
-		"List":      second(authors.List(ctx, nobody, rating.ListQuery{})),
-		"Find":      second(authors.Find(ctx, nobody, "r-1")),
-		"Card":      second(authors.Card(ctx, nobody, ref)),
-		"Create":    second(authors.Create(ctx, nobody, ref, stars)),
-		"Update":    second(authors.Update(ctx, nobody, "r-1", stars)),
-		"Withdraw":  authors.Withdraw(ctx, nobody, "r-1"),
-		"Summaries": second(authors.Summaries(ctx, nobody, []rating.Ref{ref})),
-		"CanRate":   authors.CanRate(ctx, nobody, ref),
-		"Accept":    second(authors.Accept(ctx, nobody, "r-1")),
-		"History":   second(authors.History(ctx, nobody, "r-1")),
+		"List":          second(authors.List(ctx, nobody, rating.ListQuery{})),
+		"Find":          second(authors.Find(ctx, nobody, "r-1")),
+		"Card":          second(authors.Card(ctx, nobody, ref)),
+		"Create":        second(authors.Create(ctx, nobody, ref, stars)),
+		"Update":        second(authors.Update(ctx, nobody, "r-1", stars)),
+		"Withdraw":      authors.Withdraw(ctx, nobody, "r-1"),
+		"Summaries":     second(authors.Summaries(ctx, nobody, []rating.Ref{ref})),
+		"CanRate":       authors.CanRate(ctx, nobody, ref),
+		"Accept":        second(authors.Accept(ctx, nobody, "r-1")),
+		"History":       second(authors.History(ctx, nobody, "r-1")),
+		"RequestReview": second(authors.RequestReview(ctx, nobody, "r-1", rating.ReviewRequest{Note: "revisem"})),
 
 		"owner Subjects": second(owners.Subjects(ctx, nobody, rating.OwnedQuery{})),
 		"owner Received": second(owners.Received(ctx, nobody, ref, rating.SubjectQuery{})),
@@ -376,6 +408,12 @@ func TestTheServicesRefuseBeforeReachingTheModel(t *testing.T) {
 		"moderation List":   second(moderation.List(ctx, nobodyOfTheTeam, rating.ReportsQuery{})),
 		"moderation Find":   second(moderation.Find(ctx, nobodyOfTheTeam, "p-1")),
 		"moderation Decide": second(moderation.Decide(ctx, nobodyOfTheTeam, "p-1", rating.DecisionRequest{Verdict: rating.VerdictRemove, Note: "ofensivo"})),
+
+		"moderation Reviews":      second(moderation.Reviews(ctx, nobodyOfTheTeam, rating.ReviewsQuery{})),
+		"moderation Review":       second(moderation.Review(ctx, nobodyOfTheTeam, "s-1")),
+		"moderation DecideReview": second(moderation.DecideReview(ctx, nobodyOfTheTeam, "s-1", rating.ReviewDecision{Approve: false, Note: "ofensivo"})),
+		"moderation Rating":       second(moderation.Rating(ctx, nobodyOfTheTeam, "r-1")),
+		"moderation Takedown":     second(moderation.Takedown(ctx, nobodyOfTheTeam, "r-1", rating.TakedownRequest{Note: "ordem judicial"})),
 	} {
 		if !errors.Is(err, security.ErrForbidden) {
 			t.Errorf("%s reached the Model before the policy refusal: %v", name, err)

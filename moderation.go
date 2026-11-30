@@ -273,3 +273,306 @@ func (c *core) validateDecision(in DecisionRequest) validation.Errors {
 	}
 	return errs
 }
+
+// sortableReviews is the ordering allowlist of the queue of reviews.
+var sortableReviews = map[string]string{
+	"": "review_requested_at", "review_requested_at": "review_requested_at", "created_at": "created_at",
+}
+
+// Reviews returns a page of the reviews authors asked a person to make, in every
+// space, oldest request first: the rounds in state SubmissionReview. The text
+// under review is the round's, and nobody but the moderation reads it.
+func (s *ModerationService) Reviews(ctx context.Context, actor security.Subject, q ReviewsQuery) (ReviewPage, error) {
+	g, err := security.Authorize(ctx, s.policy, actor, RatingViewAll, Report{})
+	if err != nil {
+		return ReviewPage{}, err
+	}
+	column, ok := sortableReviews[q.Sort]
+	if !ok {
+		return ReviewPage{}, s.labels.invalid("sort", "sort")
+	}
+	perPage, page := s.paging(q.PerPage, q.Page)
+
+	filtered := func() *platform.SubmissionQuery {
+		b := platform.Submissions(s.db).Where("state", "=", string(SubmissionReview))
+		matching(b.Base(), q.Search, "review_note", "original_body", "rating_id")
+		return b
+	}
+	total, err := filtered().Count(ctx, g)
+	if err != nil {
+		return ReviewPage{}, err
+	}
+	rows := filtered()
+	if q.Dir == "desc" {
+		rows = rows.OrderByDesc(column)
+	} else {
+		rows = rows.OrderBy(column)
+	}
+	found, err := rows.OrderBy("id").Offset((page-1)*perPage).Limit(perPage).Get(ctx, g, platform.SubmissionColumns...)
+	if err != nil {
+		return ReviewPage{}, err
+	}
+	out := ReviewPage{Rows: make([]ReviewEntry, 0, len(found)), Total: int(total), Page: page, Pages: pagesOf(int(total), perPage)}
+	seen := map[Ref]Subject{}
+	for _, round := range found {
+		r, err := platform.Ratings(s.db).WhereKey(round.RatingID).First(ctx, g, platform.RatingColumns...)
+		if err != nil {
+			return ReviewPage{}, err
+		}
+		if r == nil {
+			return ReviewPage{}, ErrNotFound
+		}
+		entry, err := s.reviewEntry(ctx, round, r, seen)
+		if err != nil {
+			return ReviewPage{}, err
+		}
+		out.Rows = append(out.Rows, entry)
+	}
+	return out, nil
+}
+
+// Review returns one round that waits for the moderation, with its rating and
+// subject.
+func (s *ModerationService) Review(ctx context.Context, actor security.Subject, id string) (ReviewEntry, error) {
+	g, err := security.Authorize(ctx, s.policy, actor, RatingViewAll, Report{})
+	if err != nil {
+		return ReviewEntry{}, err
+	}
+	round, err := platform.Submissions(s.db).WhereKey(id).First(ctx, g, platform.SubmissionColumns...)
+	if err != nil {
+		return ReviewEntry{}, err
+	}
+	if round == nil || SubmissionState(round.State) != SubmissionReview {
+		return ReviewEntry{}, ErrNotFound
+	}
+	r, err := platform.Ratings(s.db).WhereKey(round.RatingID).First(ctx, g, platform.RatingColumns...)
+	if err != nil {
+		return ReviewEntry{}, err
+	}
+	if r == nil {
+		return ReviewEntry{}, ErrNotFound
+	}
+	return s.reviewEntry(ctx, round, r, map[Ref]Subject{})
+}
+
+// reviewEntry puts a round of the queue beside the rating it is for, which the
+// caller read after the policy answered, and the subject.
+func (s *ModerationService) reviewEntry(ctx context.Context, round *platform.Submission, r *platform.Rating, seen map[Ref]Subject) (ReviewEntry, error) {
+	subject, err := s.describe(ctx, Ref{Type: r.SubjectType, ID: r.SubjectID}, seen)
+	if err != nil {
+		return ReviewEntry{}, err
+	}
+	return ReviewEntry{Round: submissionViewOfPlatform(round), Rating: ratingViewOfPlatform(r), Subject: subject}, nil
+}
+
+// DecideReview answers an author who asked a person to look at a text the
+// screening barred. Approving publishes the author's own text, as written: a
+// person cleared it, and the round records who. Declining keeps it out and
+// closes the round as rejected with the justification, which is required and is
+// what the author reads; the rating stays as it was, pending or published with
+// its old text, and the author may correct the text and send it again.
+//
+// A rating a report is open on, one the moderation changed since the text was
+// sent and one taken down take no approval: the rating no longer takes the text.
+func (s *ModerationService) DecideReview(ctx context.Context, actor security.Subject, id string, in ReviewDecision) (SubmissionView, error) {
+	note := body(in.Note)
+	switch {
+	case !in.Approve && note == "":
+		return SubmissionView{}, s.labels.invalid("note", "required")
+	case utf8.RuneCountInString(note) > s.cfg.MaxNoteChars:
+		return SubmissionView{}, s.labels.invalid("note", "max", map[string]any{"max": s.cfg.MaxNoteChars})
+	}
+	at, err := s.reachRound(ctx, actor, id)
+	if err != nil {
+		return SubmissionView{}, err
+	}
+	r, err := Ratings(s.db).WhereKey(at.round.RatingID).First(ctx, at.grant)
+	if err != nil {
+		return SubmissionView{}, err
+	}
+	if r == nil {
+		return SubmissionView{}, ErrNotFound
+	}
+	now := s.now()
+	first := r.Status == StatusPending
+	err = database.Transaction(ctx, s.db, func(ctx context.Context) error {
+		if !in.Approve {
+			if err := at.round.Reject(actor.ID, note, now); err != nil {
+				return s.labels.invalid("note", "review_decided")
+			}
+			_, err := at.round.Save(ctx, at.grant)
+			return err
+		}
+		at.round.Decide(actor.ID, note, now)
+		return s.publishRound(ctx, at.grant, r, at.round, at.round.OriginalBody, actor.ID, now)
+	})
+	if err != nil {
+		return SubmissionView{}, err
+	}
+	if err := s.record(ctx, at.grant, actor, ActivityRatingReviewDecided, r.ID, r.Subject(), map[string]any{
+		"round": at.round.ID, "approved": in.Approve,
+	}); err != nil {
+		return SubmissionView{}, err
+	}
+	if in.Approve {
+		event := ActivityRatingUpdated
+		if first {
+			event = ActivityRatingCreated
+		}
+		if err := s.record(ctx, at.grant, actor, event, r.ID, r.Subject(), map[string]any{"score": r.Score, "via": "review"}); err != nil {
+			return SubmissionView{}, err
+		}
+	}
+	subject, err := s.describe(ctx, r.Subject(), map[Ref]Subject{})
+	if err != nil {
+		return SubmissionView{}, err
+	}
+	view := submissionViewOf(at.round)
+	s.notify(ctx, Event{Kind: EventReviewDecided, Subject: subject, Rating: ratingViewOf(r), Submission: view})
+	return view, nil
+}
+
+// reachedRound is a round the moderation found, and the Grant to act on it: the
+// realm's, scoped to the tenant of the round.
+type reachedRound struct {
+	round *Submission
+	grant security.Grant
+}
+
+// reachRound finds the round in review a moderator acts on and the Grant to act
+// on it with, as reach does for a report: the policy is asked first, the row is
+// found in any tenant through the Global table with the realm's Grant, and the
+// work is scoped to the tenant the row says.
+func (s *ModerationService) reachRound(ctx context.Context, actor security.Subject, id string) (reachedRound, error) {
+	realm, err := security.Authorize(ctx, s.policy, actor, RatingModerate, Report{})
+	if err != nil {
+		return reachedRound{}, err
+	}
+	row, err := platform.Submissions(s.db).WhereKey(id).First(ctx, realm, "id", "tenant_id", "state")
+	if err != nil {
+		return reachedRound{}, err
+	}
+	if row == nil {
+		return reachedRound{}, ErrNotFound
+	}
+	g, err := scopedGrant(realm, RatingModerate, row.TenantID, true)
+	if err != nil {
+		return reachedRound{}, err
+	}
+	round, err := Submissions(s.db).WhereKey(id).First(ctx, g)
+	if err != nil {
+		return reachedRound{}, err
+	}
+	if round == nil {
+		return reachedRound{}, ErrNotFound
+	}
+	if round.State != SubmissionReview {
+		return reachedRound{}, s.labels.invalid("note", "review_decided")
+	}
+	return reachedRound{round: round, grant: g}, nil
+}
+
+// Rating returns any rating by its identifier, in whatever space it is, as the
+// tenant holds it: the moderation reads what it acts on.
+func (s *ModerationService) Rating(ctx context.Context, actor security.Subject, ratingID string) (RatingEntry, error) {
+	g, err := s.reachRating(ctx, actor, RatingViewAll, ratingID)
+	if err != nil {
+		return RatingEntry{}, err
+	}
+	r, err := Ratings(s.db).WhereKey(ratingID).First(ctx, g)
+	if err != nil {
+		return RatingEntry{}, err
+	}
+	if r == nil {
+		return RatingEntry{}, ErrNotFound
+	}
+	subject, err := s.describe(ctx, r.Subject(), map[Ref]Subject{})
+	if err != nil {
+		return RatingEntry{}, err
+	}
+	return RatingEntry{Rating: ratingViewOf(r), Subject: subject}, nil
+}
+
+// Takedown takes a rating down with no report to decide: a court order, a notice
+// the moderation found well founded. The justification is required, is kept with
+// who decided and when, and is what the author reads. The rating stops counting
+// and its text is read by nobody but its author; an open round of the gate is
+// closed as rejected. A rating a report is open on is decided through the
+// report, which can remove it, and is not taken down here.
+func (s *ModerationService) Takedown(ctx context.Context, actor security.Subject, ratingID string, in TakedownRequest) (RatingView, error) {
+	note := body(in.Note)
+	switch {
+	case note == "":
+		return RatingView{}, s.labels.invalid("note", "required")
+	case utf8.RuneCountInString(note) > s.cfg.MaxNoteChars:
+		return RatingView{}, s.labels.invalid("note", "max", map[string]any{"max": s.cfg.MaxNoteChars})
+	}
+	g, err := s.reachRating(ctx, actor, RatingModerate, ratingID)
+	if err != nil {
+		return RatingView{}, err
+	}
+	r, err := Ratings(s.db).WhereKey(ratingID).First(ctx, g)
+	if err != nil {
+		return RatingView{}, err
+	}
+	if r == nil {
+		return RatingView{}, ErrNotFound
+	}
+	now := s.now()
+	err = database.Transaction(ctx, s.db, func(ctx context.Context) error {
+		if err := r.TakeDown(actor.ID, note, now); err != nil {
+			if bool(r.UnderReview) {
+				return s.labels.invalid("note", "under_review")
+			}
+			return s.labels.invalid("note", "not_takedownable")
+		}
+		if _, err := r.Save(ctx, g); err != nil {
+			return err
+		}
+		open, err := s.openedRound(ctx, g, r.ID)
+		if err != nil || open == nil {
+			return err
+		}
+		if open.State == SubmissionReview {
+			err = open.Reject(actor.ID, note, now)
+		} else {
+			err = open.Close(SubmissionWithdrawn, now)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = open.Save(ctx, g)
+		return err
+	})
+	if err != nil {
+		return RatingView{}, err
+	}
+	if err := s.record(ctx, g, actor, ActivityRatingTakenDown, r.ID, r.Subject(), nil); err != nil {
+		return RatingView{}, err
+	}
+	subject, err := s.describe(ctx, r.Subject(), map[Ref]Subject{})
+	if err != nil {
+		return RatingView{}, err
+	}
+	view := ratingViewOf(r)
+	s.notify(ctx, Event{Kind: EventTakenDown, Subject: subject, Rating: view})
+	return view, nil
+}
+
+// reachRating finds the tenant a rating is in, with the realm's Grant, and
+// returns the Grant scoped to it for the act. The policy is asked first; a
+// rating that is not there is not found.
+func (s *ModerationService) reachRating(ctx context.Context, actor security.Subject, a security.Action, ratingID string) (security.Grant, error) {
+	realm, err := security.Authorize(ctx, s.policy, actor, a, Report{})
+	if err != nil {
+		return security.Grant{}, err
+	}
+	row, err := platform.Ratings(s.db).WhereKey(ratingID).First(ctx, realm, "id", "tenant_id")
+	if err != nil {
+		return security.Grant{}, err
+	}
+	if row == nil {
+		return security.Grant{}, ErrNotFound
+	}
+	return scopedGrant(realm, a, row.TenantID, !reads(a))
+}

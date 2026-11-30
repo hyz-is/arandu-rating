@@ -140,13 +140,14 @@ func firstCallTo(body *ast.BlockStmt, name string) token.Pos {
 }
 
 // services are the types whose exported methods are the use cases of a side.
-var services = map[string]bool{"RatingService": true, "OwnerService": true, "ModerationService": true}
+var services = map[string]bool{"RatingService": true, "OwnerService": true, "ModerationService": true, "PublicService": true}
 
 // deciders are what a use case may ask before it reaches the Model, and each is
 // either security.Authorize itself or a helper that is checked below to call
 // it.
 var deciders = map[string]bool{
 	"Authorize": true, "authorizeView": true, "reach": true, "owns": true,
+	"reachRound": true, "reachRating": true, "publicly": true,
 }
 
 // modelReaches are the calls through which a use case first touches data: the
@@ -379,7 +380,7 @@ func TestAGrantIsScopedInGrantsGoAlone(t *testing.T) {
 func TestOnlyTheOwnersAndTheModerationsServicesReadEveryTenant(t *testing.T) {
 	t.Parallel()
 
-	allowed := map[string]bool{"owner.go": true, "moderation.go": true, "service.go": true, "model.go": true}
+	allowed := map[string]bool{"owner.go": true, "moderation.go": true, "public.go": true, "service.go": true, "model.go": true}
 	reads := 0
 	for _, source := range auditedFiles(t) {
 		for _, imported := range source.file.Imports {
@@ -390,7 +391,7 @@ func TestOnlyTheOwnersAndTheModerationsServicesReadEveryTenant(t *testing.T) {
 				t.Errorf("%s imports the table that reads every tenant", source.path)
 			}
 		}
-		if source.path != "owner.go" && source.path != "moderation.go" {
+		if source.path != "owner.go" && source.path != "moderation.go" && source.path != "public.go" {
 			continue
 		}
 		for _, declaration := range source.file.Decls {
@@ -401,7 +402,7 @@ func TestOnlyTheOwnersAndTheModerationsServicesReadEveryTenant(t *testing.T) {
 			reach := token.NoPos
 			ast.Inspect(function.Body, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
-				if !ok || (calledName(call) != "Ratings" && calledName(call) != "Reports") {
+				if !ok || (calledName(call) != "Ratings" && calledName(call) != "Reports" && calledName(call) != "Submissions") {
 					return true
 				}
 				if owner, ok := call.Fun.(*ast.SelectorExpr); ok {
@@ -421,7 +422,7 @@ func TestOnlyTheOwnersAndTheModerationsServicesReadEveryTenant(t *testing.T) {
 		}
 	}
 	if reads < 4 {
-		t.Errorf("found %d reads of every tenant's rows in the owner's and the moderation's files, want at least the four lists and lookups", reads)
+		t.Errorf("found %d reads of every tenant's rows in the owner's, the moderation's and the public files, want at least the four lists and lookups", reads)
 	}
 }
 

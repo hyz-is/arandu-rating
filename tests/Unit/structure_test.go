@@ -163,6 +163,7 @@ func TestThePackageUsesTheGeneratedConcreteModel(t *testing.T) {
 	generated := map[string]bool{
 		"RatingQuery.go": true, "ReportQuery.go": true, "SubmissionQuery.go": true,
 		"internal/platform/RatingQuery.go": true, "internal/platform/ReportQuery.go": true,
+		"internal/platform/SubmissionQuery.go": true,
 	}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
