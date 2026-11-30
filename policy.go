@@ -43,12 +43,22 @@ const (
 	// RatingManageSpace lets somebody accept in another's place. It is asked only
 	// when the application configured a Screener.
 	RatingAccept security.Action = "rating.accept"
+	// RatingRequestReview is asking a person on the team to look at a text the
+	// screening barred. Only the author holds it over a rating, as with
+	// RatingAccept. It is asked only when the application configured a Screener.
+	RatingRequestReview security.Action = "rating.request_review"
 
 	// RatingViewSubject is the owner of a subject reading the ratings it
 	// received, and the reports the owner's space filed.
 	RatingViewSubject security.Action = "rating.view_subject"
 	// RatingReport is the owner of a subject reporting a rating of it.
 	RatingReport security.Action = "rating.report"
+
+	// RatingViewPublished is anybody reading what is published of a subject: the
+	// text, the stars, the author's first name as the application gave it and the
+	// dates. It is not in Actions or TeamActions, because nobody grants it: the
+	// public policy opens it to a guest and to a signed-in subject alike.
+	RatingViewPublished security.Action = "rating.view_published"
 
 	// RatingViewAll is the moderation reading every report of every space.
 	RatingViewAll security.Action = "rating.view_all"
@@ -64,7 +74,7 @@ const (
 func Actions() []security.Action {
 	return []security.Action{
 		RatingCreate, RatingViewOwn, RatingViewSpace, RatingUpdate, RatingDelete, RatingManageSpace, RatingViewSummary,
-		RatingAccept, RatingViewSubject, RatingReport,
+		RatingAccept, RatingRequestReview, RatingViewSubject, RatingReport,
 	}
 }
 
@@ -82,7 +92,7 @@ func TeamActions() []security.Action {
 // under a name that says it only looks, and not the other way round.
 func reads(a security.Action) bool {
 	switch a {
-	case RatingViewOwn, RatingViewSpace, RatingViewSummary, RatingViewSubject, RatingViewAll:
+	case RatingViewOwn, RatingViewSpace, RatingViewSummary, RatingViewSubject, RatingViewAll, RatingViewPublished:
 		return true
 	}
 	return false
@@ -159,9 +169,10 @@ func (RatingPolicy) Can(_ context.Context, s security.Subject, a security.Action
 		if record.ID == "" || record.AuthorID == s.ID || s.Can(RatingManageSpace) {
 			return nil
 		}
-	case RatingAccept:
+	case RatingAccept, RatingRequestReview:
 		// Only the author: the text published is the one its author accepted, and
-		// a manager of the space does not accept in their place.
+		// a manager of the space does not accept or ask for a review in their
+		// place.
 		if record.ID == "" || record.AuthorID == s.ID {
 			return nil
 		}
@@ -268,4 +279,29 @@ func (p ModerationPolicy) Can(_ context.Context, s security.Subject, a security.
 	// arandu:end custom
 
 	return fmt.Errorf("no rule allows %s on a report", a)
+}
+
+// PublicPolicy is the only authority over reading what is published of a
+// subject without being its author or its owner.
+//
+// It opens one action, RatingViewPublished, to everybody: a guest, whom the
+// application declares with security.Guest, and a signed-in subject of any
+// tenant. What it opens is narrow by construction -- the service behind it
+// reads only published ratings and answers with the author's name and no
+// identifier -- and everything else is refused, an administrator included.
+type PublicPolicy struct{}
+
+var _ security.Policy[Target] = PublicPolicy{}
+
+var _ auth.Writes = PublicPolicy{}
+
+// Writes reports whether a Grant issued for the action may change anything.
+func (PublicPolicy) Writes(a security.Action) bool { return !reads(a) }
+
+// Can decides whether the subject may perform the action on the target.
+func (PublicPolicy) Can(_ context.Context, _ security.Subject, a security.Action, _ Target) error {
+	if a == RatingViewPublished {
+		return nil
+	}
+	return fmt.Errorf("no rule allows %s on what is published", a)
 }

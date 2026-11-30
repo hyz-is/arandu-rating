@@ -179,6 +179,8 @@ func main() {
 	ready.State, ready.StateKey, ready.Proposed, ready.Ready, ready.Proposal, ready.Reason = "Aguardando o seu aceite", "ready", false, true, "", ""
 	screening := ready
 	screening.State, screening.StateKey, screening.Ready, screening.Screening = "Em verificação", "screening", false, true
+	waiting := correction
+	waiting.State, waiting.StateKey, waiting.Correction, waiting.InReview = "Aguardando a equipe", "review", false, true
 	review := func(r rating.RatingRow, s rating.SubmissionRow, accept bool) rating.ReviewPageData {
 		return rating.ReviewPageData{Screen: sc, Rating: r, Subject: subject, Submission: s, BackURL: "/painel/avaliacoes",
 			UpdateURL: "/painel/avaliacoes/r1/edicao", AcceptURL: "/painel/avaliacoes/r1/aceite", WithdrawURL: "/painel/avaliacoes/r1/retirada",
@@ -213,7 +215,7 @@ func main() {
 		{rating.ViewForm, rating.FormPageData{Screen: sc, Subject: rating.SubjectRow{Name: "Plano Pro", Key: "plan/9"}, Action: "/x", BackURL: "/y", MaxChars: 500, BodyRequire: true},
 			[]string{"Plano Pro", "Até 500 caracteres"}, []string{"Média", "Opcional"}},
 		{rating.ViewForm, rating.FormPageData{Screen: sc, Subject: subject, Action: "/x", BackURL: "/y", MaxChars: 2000, Reviewed: true},
-			[]string{"Enviar para verificação", "nada sai sem o seu aceite"}, []string{"Publicar avaliação", "publicada assim que você enviar"}},
+			[]string{"Enviar para verificação", "publicado na hora"}, []string{"Publicar avaliação", "publicada assim que você enviar"}},
 		{rating.ViewReview, review(pending, correction, false),
 			[]string{"Avaliação para publicar", "Aguardando publicação", "Precisa de correção", "Há trechos para corrigir", "Nada foi publicado", "Trechos para corrigir",
 				"idiota", "Ataque pessoal ao dono.", "Esse dono é um &lt;b&gt;idiota&lt;/b&gt;, mas o app funciona.", "Corrigir o texto", "Enviar para verificação",
@@ -228,6 +230,8 @@ func main() {
 			[]string{"Texto sugerido", "Aceitar a sugestão"}},
 		{rating.ViewReview, review(pending, screening, false),
 			[]string{"O texto ainda não foi verificado", "Enviar para verificação"}, []string{"Publicar a avaliação", "Aceitar a sugestão"}},
+		{rating.ViewReview, review(pending, waiting, false),
+			[]string{"Uma pessoa da equipe vai olhar", "Aguardando a equipe"}, []string{"Aceitar a sugestão", "Trechos para corrigir"}},
 		{rating.ViewShow, rating.ShowPageData{Screen: sc, Rating: row, Subject: subject, BackURL: "/painel/avaliacoes",
 			UpdateURL: "/painel/avaliacoes/r1/edicao", WithdrawURL: "/painel/avaliacoes/r1/retirada", CanEdit: true, MaxChars: 2000, Reviewed: true},
 			[]string{"verificado de novo antes de substituir o publicado"}, nil},

@@ -90,7 +90,8 @@ type ScreenKind string
 
 // The three things a Screener can say.
 const (
-	// KindClean says it found nothing to take out.
+	// KindClean says it found nothing to take out. The text is published at
+	// once.
 	KindClean ScreenKind = "clean"
 	// KindProblem says it found passages that should not be published, and
 	// points at them. The author corrects them.
@@ -152,11 +153,13 @@ func Rewrite(proposal, reason string) Screening {
 // Screener judges a text before it is published.
 //
 // It is the application's, and optional: without one every rating is published
-// as soon as it is sent. With one, a text is published only after the Screener
-// answered and its author accepted it, and the answer is one of three things --
-// the text is clean, the text has passages to correct, or here is a rewrite. The
-// package knows nothing about how it judges: a model, a list of words, a person
-// on a queue. It never changes the text by itself.
+// as soon as it is sent. With one, the answer is one of three things -- the text
+// is clean, the text has passages to correct, or here is a rewrite. A clean text
+// is published at once, with no word from its author; a text with passages stays
+// pending with the reasons, and its author corrects it or asks for a person on
+// the team to look at it (RequestReview); a rewrite is published only if its
+// author accepts it. The package knows nothing about how it judges: a model, a
+// list of words, a person on a queue. It never changes the text by itself.
 //
 // Screen runs while the author waits, once for each text sent, with the request's
 // own context, so a Screener that talks to a provider sets its own timeout. It
@@ -179,10 +182,19 @@ const (
 	// EventDecided is a report the moderation decided. The reporter is the one
 	// to tell, and the author of the rating when the decision touched it.
 	EventDecided EventKind = "rating.decided"
+	// EventReviewRequested is an author asking a person on the team to look at a
+	// text the screening barred. The moderation is the one to tell.
+	EventReviewRequested EventKind = "rating.review_requested"
+	// EventReviewDecided is the moderation's answer to that request. The author
+	// is the one to tell: the round is published, or rejected with a reason.
+	EventReviewDecided EventKind = "rating.review_decided"
+	// EventTakenDown is the moderation taking a rating down with no report to
+	// decide. The author is the one to tell, with the reason in the rating.
+	EventTakenDown EventKind = "rating.taken_down"
 )
 
 // ForTeam says whether the moderation is the one to tell.
-func (k EventKind) ForTeam() bool { return k == EventReported }
+func (k EventKind) ForTeam() bool { return k == EventReported || k == EventReviewRequested }
 
 // Event is what a Notifier is handed.
 type Event struct {
@@ -192,6 +204,9 @@ type Event struct {
 	Rating RatingView
 	// Report is the report after the change.
 	Report ReportView
+	// Submission is the round after the change, for the events of the gate: a
+	// review asked for or decided. It is empty for the others.
+	Submission SubmissionView
 }
 
 // Notifier tells people that something happened.
@@ -231,6 +246,43 @@ type DecisionRequest struct {
 	// Score is the corrected stars, for VerdictAlter, and only when
 	// Config.ModerationMayChangeScore allows it. Zero keeps the stars.
 	Score int
+}
+
+// ReviewRequest is what an author gives when they ask a person on the team to
+// look at a text the screening barred.
+type ReviewRequest struct {
+	// Note is what the author wants the reviewer to know, plain text, optional.
+	Note string
+}
+
+// ReviewDecision is what the moderation gives when it decides a review. A
+// review is approved or declined: approving publishes the author's own text, so
+// a person cleared it, and declining keeps it out with the reason the author
+// reads.
+type ReviewDecision struct {
+	Approve bool
+	// Note is the justification, kept with the decision and read by the author.
+	// It is required when the review is declined.
+	Note string
+}
+
+// TakedownRequest is what the moderation gives when it takes a rating down with
+// no report to decide: a court order, a notice. The note is required and is
+// what the author reads.
+type TakedownRequest struct {
+	Note string
+}
+
+// ReviewsQuery narrows the queue of reviews the authors asked for. Page counts
+// from one.
+type ReviewsQuery struct {
+	// Search matches the author's note, the text sent and the rating's
+	// identifier.
+	Search  string
+	Sort    string
+	Dir     string
+	Page    int
+	PerPage int
 }
 
 // ListQuery narrows the author's list. Page counts from one.
@@ -349,6 +401,23 @@ type SubjectRatings struct {
 	Subject Subject
 	Summary Summary
 	Page    RatingPage
+}
+
+// ReviewEntry is a round the author asked a person to look at, with the rating it
+// is for and the subject it is about. The rating is read across tenants, so its
+// text is the one published, and the text under review is the round's.
+type ReviewEntry struct {
+	Round   SubmissionView
+	Rating  RatingView
+	Subject Subject
+}
+
+// ReviewPage is one page of the queue of reviews.
+type ReviewPage struct {
+	Rows  []ReviewEntry
+	Total int
+	Page  int
+	Pages int
 }
 
 // ReportDetail is one report as the moderation reads it: with the rating as it

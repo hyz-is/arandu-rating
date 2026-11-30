@@ -22,17 +22,25 @@ const ActivityRefType = "rating"
 // act happened, who did it and what it changed are what the log keeps, and what
 // was said stays where the side that may read it reads it.
 const (
-	ActivityRatingSubmitted  = "rating.submitted"
-	ActivityRatingScreened   = "rating.screened"
-	ActivityRatingAccepted   = "rating.accepted"
-	ActivityRatingCreated    = "rating.created"
-	ActivityRatingUpdated    = "rating.updated"
-	ActivityRatingWithdrawn  = "rating.withdrawn"
-	ActivityRatingReported   = "rating.reported"
-	ActivityRatingRemoved    = "rating.removed"
-	ActivityRatingAltered    = "rating.altered"
-	ActivityReportDismissed  = "rating.report_dismissed"
-	activityDescriptionGroup = "activity."
+	ActivityRatingSubmitted = "rating.submitted"
+	ActivityRatingScreened  = "rating.screened"
+	ActivityRatingAccepted  = "rating.accepted"
+	ActivityRatingCreated   = "rating.created"
+	ActivityRatingUpdated   = "rating.updated"
+	ActivityRatingWithdrawn = "rating.withdrawn"
+	ActivityRatingReported  = "rating.reported"
+	ActivityRatingRemoved   = "rating.removed"
+	ActivityRatingAltered   = "rating.altered"
+	ActivityReportDismissed = "rating.report_dismissed"
+
+	// ActivityRatingReviewRequested is an author asking a person on the team to
+	// look at a text the screening barred, ActivityRatingReviewDecided the
+	// moderation's answer and ActivityRatingTakenDown a rating taken down with no
+	// report to decide.
+	ActivityRatingReviewRequested = "rating.review_requested"
+	ActivityRatingReviewDecided   = "rating.review_decided"
+	ActivityRatingTakenDown       = "rating.taken_down"
+	activityDescriptionGroup      = "activity."
 )
 
 // record writes one entry of the act just done, under the Grant it was

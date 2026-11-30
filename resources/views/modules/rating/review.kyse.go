@@ -60,6 +60,10 @@ func sentStars(data ReviewData) components.RatingProps {
 		<div class="mt-4">{!! components.Alert(components.AlertProps{Title: .Labels.T("screen.review_ready_title"), Message: .Labels.T("screen.review_ready_lead")}) !!}</div>
 	@endif
 
+	@if(.Submission.InReview)
+		<div class="mt-4">{!! components.Alert(components.AlertProps{Title: .Labels.T("screen.review_waiting_title"), Message: .Labels.T("screen.review_waiting_lead")}) !!}</div>
+	@endif
+
 	@if(.Rating.Body != "")
 		<div class="card mt-6 grid gap-2 p-5">
 			<h2 class="text-base font-semibold">{{ .Labels.T("screen.review_published_now") }}</h2>

@@ -52,17 +52,17 @@
         "note_hint": "Required. The author reads this justification when the rating is removed or corrected.",
         "details": "Details",
         "chars_hint_required": "Up to :max characters.",
-        "form_lead_review": "Give one to five stars and, if you like, say what you thought. The text is checked before it is published, and nothing goes out until you accept it.",
-        "edit_review_hint": "A new text is checked again before it replaces the published one, and only goes out when you accept it.",
+        "form_lead_review": "Give one to five stars and, if you like, say what you thought. The text is checked first. If nothing needs to be taken out, it is published at once.",
+        "edit_review_hint": "A new text is checked again before it replaces the published one. If nothing needs to be taken out, it replaces it at once.",
         "review_title": "Rating to publish",
         "review_screening_title": "The text has not been checked yet",
         "review_screening_lead": "Nothing was published. The check did not finish: send the text again below.",
         "review_correction_title": "Some passages need correcting",
-        "review_correction_lead": "Nothing was published. Correct the passages below and send the text again. Nobody changes what you wrote.",
+        "review_correction_lead": "Nothing was published. Correct the passages below and send the text again, or ask a person on the team to look at it. Nobody changes what you wrote.",
         "review_proposed_title": "A rewrite is offered",
         "review_proposed_lead": "Nothing was published. Accept the suggested text, or correct your own and send it again.",
         "review_ready_title": "Nothing to take out",
-        "review_ready_lead": "Nothing was published yet. It goes out only when you accept it.",
+        "review_ready_lead": "Nothing was published yet: the rating could not take the text when it was checked. It goes out when you accept it.",
         "review_published_now": "Published now",
         "review_original": "Your text",
         "review_sent": "Sent at",
@@ -71,7 +71,9 @@
         "review_accept_proposal_lead": "Accepting publishes the suggested text and the stars you gave, in your name.",
         "review_accept_text_lead": "Accepting publishes your text and the stars you gave.",
         "review_edit_title": "Correct the text",
-        "review_edit_lead": "Change the text or the stars and send it again. It is checked again before anything is published."
+        "review_edit_lead": "Change the text or the stars and send it again. It is checked again before anything is published.",
+        "review_waiting_title": "A person on the team will look at it",
+        "review_waiting_lead": "Nothing was published. You asked for a review, and the team answers in writing. Until then you can still correct the text or give the rating up."
     },
     "control": {
         "back": "Back",
@@ -209,7 +211,11 @@
         "rating_changed": "The rating is no longer published and does not take that decision.",
         "unchanged": "The corrected text is the same as the current one. Change it, or choose another decision.",
         "not_ready": "This text still needs correcting or has not been checked. Send it again before accepting.",
-        "round_stale": "The rating changed after you sent this text. Send the text again."
+        "round_stale": "The rating changed after you sent this text. Send the text again.",
+        "review_requested": "You already asked for a review of this text. The team answers in writing.",
+        "review_not_needed": "This text does not need a review: it was cleared, or it is not waiting any more.",
+        "review_decided": "This review was already decided.",
+        "not_takedownable": "Only a published or pending rating can be taken down."
     },
     "activity": {
         "rating_created": "Rating of :subject published",
@@ -221,7 +227,10 @@
         "rating_report_dismissed": "Report on the rating of :subject dismissed",
         "rating_submitted": "Text of the rating of :subject sent for checking",
         "rating_screened": "Text of the rating of :subject checked",
-        "rating_accepted": "Text of the rating of :subject accepted by its author"
+        "rating_accepted": "Text of the rating of :subject accepted by its author",
+        "rating_review_requested": "Review of the text of the rating of :subject requested by its author",
+        "rating_review_decided": "Review of the text of the rating of :subject decided by the moderation",
+        "rating_taken_down": "Rating of :subject taken down by the moderation"
     },
     "submission_state": {
         "screening": "Being checked",
@@ -230,6 +239,8 @@
         "ready": "Waiting for your acceptance",
         "published": "Published",
         "revised": "Replaced by another text",
-        "withdrawn": "Discarded"
+        "withdrawn": "Discarded",
+        "review": "Waiting for the team",
+        "rejected": "Declined by the team"
     }
 }

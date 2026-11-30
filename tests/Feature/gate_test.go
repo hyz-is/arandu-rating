@@ -64,11 +64,25 @@ func gated(t *testing.T) (world, *screener) {
 	return installWith(t, func(c *rating.Config) { c.Screener = s }), s
 }
 
+// offer is the answer of a Screener that always offers a rewrite, so the text
+// of the test waits for its author instead of being published at once.
+func offer(text string) (rating.Screening, error) {
+	return rating.Rewrite(text+" (revisado)", "Ajustado."), nil
+}
+
+// offering is a world whose Screener offers a rewrite of every text.
+func offering(t *testing.T) (world, *screener) {
+	t.Helper()
+	w, s := gated(t)
+	s.answer(offer)
+	return w, s
+}
+
 // writer is a member who rates, keeps their own ratings and accepts the text of
 // their own: the author of a gated space.
 func writer(tenant, id string) security.Subject {
 	s := author(tenant, id)
-	s.Actions = append(s.Actions, rating.RatingAccept)
+	s.Actions = append(s.Actions, rating.RatingAccept, rating.RatingRequestReview)
 	return s
 }
 
@@ -168,24 +182,24 @@ func TestWithoutAScreenerTheGateIsNotThere(t *testing.T) {
 	}
 }
 
-func TestACleanTextAsksOnlyForTheFinalAcceptance(t *testing.T) {
+func TestACleanTextIsPublishedAtOnceWithNoAcceptance(t *testing.T) {
 	t.Parallel()
 	w, screen := gated(t)
 	ctx := context.Background()
 	ana := writer("acme", "user-ana")
 
 	sent := rate(t, w, ana, camera, 4, "  Funciona bem, só trava às vezes.  ")
-	// Nothing went out: the rating waits, holds no text, counts for nobody and
-	// the owner reads nothing.
-	if sent.Status != rating.StatusPending || sent.Body != "" || sent.Score != 4 || sent.AuthorID != "user-ana" || sent.TenantID != "acme" {
+	// The answer already is the published rating: the text as written, counted
+	// and read by the owner, with nobody's acceptance asked for.
+	if sent.Status != rating.StatusPublished || sent.Body != "Funciona bem, só trava às vezes." || sent.Score != 4 || sent.AuthorID != "user-ana" || sent.TenantID != "acme" {
 		t.Fatalf("the rating is %+v", sent)
 	}
-	if published(t, w) != 0 {
-		t.Fatal("the owner reads a rating nobody accepted")
+	if published(t, w) != 1 {
+		t.Fatal("the owner does not read a clean rating")
 	}
 	summaries, err := w.ratings.Summaries(ctx, ana, []rating.Ref{camera})
-	if err != nil || summaries[camera].Count != 0 {
-		t.Fatalf("a pending rating counts in the average: %v, %+v", err, summaries)
+	if err != nil || summaries[camera].Count != 1 {
+		t.Fatalf("a clean rating does not count in the average: %v, %+v", err, summaries)
 	}
 	// The Screener was asked once, with the text and the subject, and nothing
 	// that says whose it is.
@@ -195,37 +209,25 @@ func TestACleanTextAsksOnlyForTheFinalAcceptance(t *testing.T) {
 	if asked := screen.asked[0]; asked.Subject.Name != "Câmera Norte" || asked.Locale != "pt-BR" {
 		t.Fatalf("the Screener was handed %+v", asked)
 	}
-	first := theOnlyRound(t, w, sent.ID)
-	if first.State != "ready" || first.Original != "Funciona bem, só trava às vezes." || first.Proposal != "" || !first.Open || !first.Screened || first.Accepting || first.Score != 4 {
-		t.Fatalf("the round is %+v", first)
+	// The round closed as published by the screening, with the text unchanged.
+	closed := theOnlyRound(t, w, sent.ID)
+	if closed.State != "published" || closed.Original != "Funciona bem, só trava às vezes." || closed.Accepted != closed.Original || closed.AcceptedBy != rating.AcceptedByScreening ||
+		closed.Open || !closed.Screened || !closed.Accepting || closed.Proposal != "" || closed.Score != 4 {
+		t.Fatalf("the round is %+v", closed)
 	}
-
-	// The author sees where it stands, and that only her word is missing.
-	detail, err := w.ratings.Find(ctx, ana, sent.ID)
-	if err != nil || detail.Submission == nil || detail.Submission.State != rating.SubmissionReady || detail.Submission.Original != first.Original ||
-		!detail.Submission.Acceptable() || detail.Rating.Status != rating.StatusPending || !detail.CanWithdraw || detail.CanEdit {
+	history, err := w.ratings.History(ctx, ana, sent.ID)
+	if err != nil || len(history) != 1 || !history[0].AutoPublished() || history[0].AcceptedBy != "screening" {
+		t.Fatalf("the history is %v, %+v", err, history)
+	}
+	// Nothing waits for her word, and there is nothing to accept.
+	if detail, err := w.ratings.Find(ctx, ana, sent.ID); err != nil || detail.Submission != nil || !detail.CanEdit {
 		t.Fatalf("finding: %v, %+v", err, detail)
 	}
-
-	// Accepting publishes the text that was screened, with the stars sent.
-	w.clock.advance(5 * time.Minute)
-	accepted, err := w.ratings.Accept(ctx, ana, sent.ID)
-	if err != nil || accepted.Status != rating.StatusPublished || accepted.Body != first.Original || accepted.Score != 4 || !accepted.CreatedAt.After(sent.CreatedAt) {
-		t.Fatalf("accepting: %v, %+v", err, accepted)
-	}
-	closed := theOnlyRound(t, w, sent.ID)
-	if closed.State != "published" || closed.Accepted != first.Original || closed.AcceptedBy != "user-ana" || !closed.Accepting || closed.Open {
-		t.Fatalf("the round after accepting is %+v", closed)
-	}
-	if published(t, w) != 1 {
-		t.Fatal("the accepted rating is not read by the owner")
-	}
-	if _, err := w.ratings.Accept(ctx, ana, sent.ID); !errors.Is(err, rating.ErrNotFound) {
-		t.Fatalf("accepting twice: %v", err)
-	}
-	// Each act is in the log, with no text in it, and the publication still
-	// reads as the creation of the rating.
-	want := []string{"rating.submitted", "rating.screened", "rating.accepted", "rating.created"}
+	_, err = w.ratings.Accept(ctx, ana, sent.ID)
+	requireErr(t, err, rating.ErrNotFound, "accepting what was published already")
+	// Each act is in the log with no text, and the publication reads as the
+	// creation of the rating, by the screening.
+	want := []string{"rating.submitted", "rating.screened", "rating.created"}
 	if got := events(t, w, "acme"); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("the log is %v, want %v", got, want)
 	}
@@ -236,6 +238,61 @@ func TestACleanTextAsksOnlyForTheFinalAcceptance(t *testing.T) {
 		if e.Causer != "user-ana" || e.Subject != sent.ID {
 			t.Fatalf("the entry is %+v", e)
 		}
+		if e.Event == "rating.created" && !strings.Contains(e.Properties, `"via":"screening"`) {
+			t.Fatalf("the publication does not say the screening made it: %+v", e)
+		}
+	}
+}
+
+func TestACleanTextTheRatingRefusesWaitsForTheAuthor(t *testing.T) {
+	t.Parallel()
+	w, screen := gated(t)
+	ctx := context.Background()
+	ana := writer("acme", "user-ana")
+
+	sent := rate(t, w, ana, camera, 4, "Funciona bem.")
+	// While the Screener thinks about the next text, the owner reports the
+	// rating: it cannot take a text now, and nothing fails.
+	screen.answer(func(string) (rating.Screening, error) {
+		report(t, w, owner("globex", "user-gil"), sent.ID, "A conta nunca usou o aplicativo.")
+		return rating.Clean(), nil
+	})
+	// An edit of a published rating goes through Update, which is refused while
+	// a report is open, so the report is filed in the middle of the call.
+	w.clock.advance(time.Minute)
+	got, err := w.ratings.Update(ctx, ana, sent.ID, rating.RateRequest{Score: 4, Body: "Funciona muito bem."})
+	if err != nil || got.Body != "Funciona bem." {
+		t.Fatalf("editing: %v, %+v", err, got)
+	}
+	rs := rounds(t, w, sent.ID)
+	if last := rs[len(rs)-1]; last.State != "ready" || !last.Open || last.AcceptedBy != "" || last.Accepted != "" {
+		t.Fatalf("the round is %+v", last)
+	}
+	// A cleared text is accepted, not reviewed.
+	_, err = w.ratings.RequestReview(ctx, ana, sent.ID, rating.ReviewRequest{})
+	if errs := rejected(t, err, "asking for a review of a cleared text"); len(errs.Get("body")) == 0 {
+		t.Fatalf("the refusal is %v", errs)
+	}
+	// The report is still open: accepting is refused for it, and once it is
+	// decided the author's acceptance publishes the text.
+	_, err = w.ratings.Accept(ctx, ana, sent.ID)
+	if errs := rejected(t, err, "accepting while a report is open"); len(errs.Get("body")) == 0 {
+		t.Fatalf("the refusal is %v", errs)
+	}
+	open, err := w.moderation.List(ctx, moderator("mod-1"), rating.ReportsQuery{})
+	if err != nil || len(open.Rows) != 1 {
+		t.Fatalf("the queue is %v, %+v", err, open)
+	}
+	w.clock.advance(time.Minute)
+	if _, err := w.moderation.Decide(ctx, moderator("mod-1"), open.Rows[0].Report.ID, rating.DecisionRequest{Verdict: rating.VerdictDismiss, Note: "Sem motivo."}); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := w.ratings.Accept(ctx, ana, sent.ID)
+	if err != nil || accepted.Body != "Funciona muito bem." {
+		t.Fatalf("accepting: %v, %+v", err, accepted)
+	}
+	if last := rounds(t, w, sent.ID); last[len(last)-1].AcceptedBy != "user-ana" {
+		t.Fatalf("the round is %+v", last)
 	}
 }
 
@@ -273,13 +330,13 @@ func TestAProblemIsNotPublishedUntilItIsCorrected(t *testing.T) {
 		t.Fatalf("sending the corrected text: %v", err)
 	}
 	got := rounds(t, w, sent.ID)
-	if len(got) != 2 || got[0].State != "revised" || got[0].Open || got[0].Original != text || got[1].Previous != got[0].ID || got[1].State != "ready" ||
-		got[1].Original != fixed || got[1].Score != 3 {
+	if len(got) != 2 || got[0].State != "revised" || got[0].Open || got[0].Original != text || got[1].Previous != got[0].ID || got[1].State != "published" ||
+		got[1].Original != fixed || got[1].Score != 3 || got[1].AcceptedBy != rating.AcceptedByScreening {
 		t.Fatalf("the rounds are %+v", got)
 	}
-	published, err := w.ratings.Accept(ctx, ana, sent.ID)
-	if err != nil || published.Body != fixed || published.Score != 3 {
-		t.Fatalf("accepting the corrected text: %v, %+v", err, published)
+	// The corrected text was clean, so it is published at once.
+	if now, err := w.ratings.Find(ctx, ana, sent.ID); err != nil || now.Rating.Body != fixed || now.Rating.Score != 3 || now.Rating.Status != rating.StatusPublished {
+		t.Fatalf("the corrected text is not published: %v, %+v", err, now.Rating)
 	}
 	history, err := w.ratings.History(ctx, ana, sent.ID)
 	if err != nil || len(history) != 2 || history[0].State != rating.SubmissionPublished || history[1].State != rating.SubmissionRevised || history[1].Original != text {
@@ -345,26 +402,26 @@ func TestTheAuthorRefusesTheProposalAndCorrectsByHand(t *testing.T) {
 	}
 	got := rounds(t, w, sent.ID)
 	if len(got) != 2 || got[0].State != "revised" || got[0].Proposal != offered.Proposal || got[0].Accepted != "" || got[0].Accepting ||
-		got[1].State != "ready" || got[1].Original != hers || got[1].Proposal != "" {
+		got[1].State != "published" || got[1].AcceptedBy != rating.AcceptedByScreening || got[1].Original != hers || got[1].Proposal != "" {
 		t.Fatalf("the rounds are %+v", got)
 	}
-	accepted, err := w.ratings.Accept(ctx, ana, sent.ID)
-	if err != nil || accepted.Body != hers || accepted.Body == offered.Proposal || accepted.Score != 3 {
-		t.Fatalf("accepting her text: %v, %+v", err, accepted)
+	accepted, err := w.ratings.Find(ctx, ana, sent.ID)
+	if err != nil || accepted.Rating.Body != hers || accepted.Rating.Body == offered.Proposal || accepted.Rating.Score != 3 {
+		t.Fatalf("her text is not the one published: %v, %+v", err, accepted.Rating)
 	}
 	// The proposal she refused stays on record, and was never published.
 	history, err := w.ratings.History(ctx, ana, sent.ID)
 	if err != nil || len(history) != 2 || history[1].Proposal != offered.Proposal || history[1].Accepted != "" || history[0].Accepted != hers {
 		t.Fatalf("the history is %v, %+v", err, history)
 	}
-	if want := []string{"rating.submitted", "rating.screened", "rating.submitted", "rating.screened", "rating.accepted", "rating.created"}; strings.Join(events(t, w, "acme"), ",") != strings.Join(want, ",") {
+	if want := []string{"rating.submitted", "rating.screened", "rating.submitted", "rating.screened", "rating.created"}; strings.Join(events(t, w, "acme"), ",") != strings.Join(want, ",") {
 		t.Fatalf("the log is %v", events(t, w, "acme"))
 	}
 }
 
 func TestNobodyButTheAuthorAccepts(t *testing.T) {
 	t.Parallel()
-	w, _ := gated(t)
+	w, _ := offering(t)
 	ctx := context.Background()
 	ana := writer("acme", "user-ana")
 	sent := rate(t, w, ana, camera, 4, "Bom.")
@@ -391,7 +448,7 @@ func TestNobodyButTheAuthorAccepts(t *testing.T) {
 	_, err := w.ratings.Accept(ctx, author("acme", "user-ana"), sent.ID)
 	requireErr(t, err, security.ErrForbidden, "the author, not granted the acceptance")
 
-	if r, err := w.ratings.Find(ctx, ana, sent.ID); err != nil || r.Rating.Status != rating.StatusPending || theOnlyRound(t, w, sent.ID).State != "ready" {
+	if r, err := w.ratings.Find(ctx, ana, sent.ID); err != nil || r.Rating.Status != rating.StatusPending || theOnlyRound(t, w, sent.ID).State != "proposed" {
 		t.Fatalf("a refused acceptance changed the rating: %v, %+v", err, r.Rating)
 	}
 	if _, err := w.ratings.Accept(ctx, ana, sent.ID); err != nil {
@@ -439,7 +496,8 @@ func TestAScreenerThatFailsPublishesNothing(t *testing.T) {
 		if errs := rejected(t, err, name); len(errs.Get("body")) == 0 {
 			t.Fatalf("%s: the refusal is %v", name, errs)
 		}
-		if published(t, w) != 0 {
+		// Only the texts of the earlier answers, sent again and clean, are out.
+		if published(t, w) != accounts-1 {
 			t.Fatalf("%s: something was published", name)
 		}
 
@@ -449,7 +507,7 @@ func TestAScreenerThatFailsPublishesNothing(t *testing.T) {
 			t.Fatalf("%s: sending it again: %v", name, err)
 		}
 		rs := rounds(t, w, sent.ID)
-		if len(rs) != 2 || rs[0].State != "revised" || rs[1].State != "ready" {
+		if len(rs) != 2 || rs[0].State != "revised" || rs[1].State != "published" || rs[1].AcceptedBy != rating.AcceptedByScreening {
 			t.Fatalf("%s: the rounds are %+v", name, rs)
 		}
 	}
@@ -462,8 +520,8 @@ func TestAnEditOfAPublishedRatingIsScreenedAndTheOldTextStands(t *testing.T) {
 	ana := writer("acme", "user-ana")
 
 	sent := rate(t, w, ana, camera, 4, "Funciona bem.")
-	if _, err := w.ratings.Accept(ctx, ana, sent.ID); err != nil {
-		t.Fatal(err)
+	if sent.Status != rating.StatusPublished {
+		t.Fatalf("a clean text was not published: %+v", sent)
 	}
 
 	// A new text waits as a round; the published one is still the one read.
@@ -516,7 +574,7 @@ func TestAnEditOfAPublishedRatingIsScreenedAndTheOldTextStands(t *testing.T) {
 
 func TestGivingUpOnAPendingRatingClosesItsRound(t *testing.T) {
 	t.Parallel()
-	w, _ := gated(t)
+	w, _ := offering(t)
 	ctx := context.Background()
 	ana := writer("acme", "user-ana")
 
@@ -536,7 +594,7 @@ func TestGivingUpOnAPendingRatingClosesItsRound(t *testing.T) {
 	if err != nil || again.ID != sent.ID || again.Status != rating.StatusPending || again.Body != "" {
 		t.Fatalf("rating again: %v, %+v", err, again)
 	}
-	if rs := rounds(t, w, sent.ID); len(rs) != 2 || rs[1].State != "ready" || !rs[1].Open {
+	if rs := rounds(t, w, sent.ID); len(rs) != 2 || rs[1].State != "proposed" || !rs[1].Open {
 		t.Fatalf("the rounds are %+v", rs)
 	}
 	// A pending rating cannot be rated a second time over.
@@ -560,6 +618,7 @@ func TestAStarsOnlyRatingNeedsNoScreening(t *testing.T) {
 		t.Fatalf("%d rounds for a rating with no text", n)
 	}
 	// A pending rating whose text is taken out becomes the same.
+	screen.answer(offer)
 	hu := writer("hooli", "user-hu")
 	sent := rate(t, w, hu, camera, 3, "Um texto.")
 	got, err := w.ratings.Update(ctx, hu, sent.ID, rating.RateRequest{Score: 3})
@@ -570,14 +629,13 @@ func TestAStarsOnlyRatingNeedsNoScreening(t *testing.T) {
 
 func TestARoundIsStaleOnceTheModerationChangedTheRating(t *testing.T) {
 	t.Parallel()
-	w, _ := gated(t)
+	w, screen := gated(t)
 	ctx := context.Background()
 	ana := writer("acme", "user-ana")
 
 	sent := rate(t, w, ana, camera, 4, "Funciona bem.")
-	if _, err := w.ratings.Accept(ctx, ana, sent.ID); err != nil {
-		t.Fatal(err)
-	}
+	// The new text is offered a rewrite, so it waits for its author.
+	screen.answer(offer)
 	if _, err := w.ratings.Update(ctx, ana, sent.ID, rating.RateRequest{Score: 4, Body: "Funciona muito bem."}); err != nil {
 		t.Fatal(err)
 	}
@@ -600,18 +658,18 @@ func TestARoundIsStaleOnceTheModerationChangedTheRating(t *testing.T) {
 	if r, err := w.ratings.Find(ctx, ana, sent.ID); err != nil || r.Rating.Body != "Funciona." {
 		t.Fatalf("the moderation's correction was overwritten: %v, %+v", err, r.Rating)
 	}
-	// Sent again, the text goes through the gate and is taken.
-	if _, err := w.ratings.Update(ctx, ana, sent.ID, rating.RateRequest{Score: 4, Body: "Funciona muito bem."}); err != nil {
-		t.Fatal(err)
-	}
-	if r, err := w.ratings.Accept(ctx, ana, sent.ID); err != nil || r.Body != "Funciona muito bem." {
-		t.Fatalf("accepting the text sent again: %v, %+v", err, r)
+	// Sent again, the text goes through the gate and, clean, replaces the
+	// correction at once.
+	screen.answer(nil)
+	w.clock.advance(time.Minute)
+	if r, err := w.ratings.Update(ctx, ana, sent.ID, rating.RateRequest{Score: 4, Body: "Funciona muito bem."}); err != nil || r.Body != "Funciona muito bem." {
+		t.Fatalf("sending the text again: %v, %+v", err, r)
 	}
 }
 
 func TestARatingHasOneOpenRoundAtATime(t *testing.T) {
 	t.Parallel()
-	w, _ := gated(t)
+	w, _ := offering(t)
 	sent := rate(t, w, writer("acme", "user-ana"), camera, 4, "Um texto.")
 	// The database holds it when two requests race: a second open round for the
 	// same rating is refused, a closed one is not.
@@ -629,7 +687,7 @@ func TestARatingHasOneOpenRoundAtATime(t *testing.T) {
 
 func TestOnlyTheAuthorReadsTheRoundsOfARating(t *testing.T) {
 	t.Parallel()
-	w, _ := gated(t)
+	w, _ := offering(t)
 	ctx := context.Background()
 	sent := rate(t, w, writer("acme", "user-ana"), camera, 4, "Um texto.")
 

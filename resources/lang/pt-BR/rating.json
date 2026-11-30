@@ -52,17 +52,17 @@
         "note_hint": "Obrigatória. O autor lê esta justificativa quando a avaliação é removida ou corrigida.",
         "details": "Detalhes",
         "chars_hint_required": "Até :max caracteres.",
-        "form_lead_review": "Dê de uma a cinco estrelas e, se quiser, conte o que achou. O texto é verificado antes de ser publicado e nada sai sem o seu aceite.",
-        "edit_review_hint": "Um texto novo é verificado de novo antes de substituir o publicado e só sai quando você aceita.",
+        "form_lead_review": "Dê de uma a cinco estrelas e, se quiser, conte o que achou. O texto é verificado primeiro. Se não houver nada a retirar, ele é publicado na hora.",
+        "edit_review_hint": "Um texto novo é verificado de novo antes de substituir o publicado. Se não houver nada a retirar, ele o substitui na hora.",
         "review_title": "Avaliação para publicar",
         "review_screening_title": "O texto ainda não foi verificado",
         "review_screening_lead": "Nada foi publicado. A verificação não terminou: envie o texto de novo abaixo.",
         "review_correction_title": "Há trechos para corrigir",
-        "review_correction_lead": "Nada foi publicado. Corrija os trechos abaixo e envie o texto de novo. Ninguém altera o que você escreveu.",
+        "review_correction_lead": "Nada foi publicado. Corrija os trechos abaixo e envie o texto de novo, ou peça a uma pessoa da equipe que olhe. Ninguém altera o que você escreveu.",
         "review_proposed_title": "Há uma sugestão de reescrita",
         "review_proposed_lead": "Nada foi publicado. Aceite o texto sugerido ou corrija o seu e envie de novo.",
         "review_ready_title": "Nada a retirar",
-        "review_ready_lead": "Nada foi publicado ainda. Só sai quando você aceitar.",
+        "review_ready_lead": "Nada foi publicado ainda: a avaliação não pôde receber o texto quando ele foi verificado. Ele sai quando você aceitar.",
         "review_published_now": "Publicado agora",
         "review_original": "Seu texto",
         "review_sent": "Enviado em",
@@ -71,7 +71,9 @@
         "review_accept_proposal_lead": "Ao aceitar, o texto sugerido e as estrelas que você deu são publicados em seu nome.",
         "review_accept_text_lead": "Ao aceitar, o seu texto e as estrelas que você deu são publicados.",
         "review_edit_title": "Corrigir o texto",
-        "review_edit_lead": "Mude o texto ou as estrelas e envie de novo. Ele é verificado outra vez antes de qualquer publicação."
+        "review_edit_lead": "Mude o texto ou as estrelas e envie de novo. Ele é verificado outra vez antes de qualquer publicação.",
+        "review_waiting_title": "Uma pessoa da equipe vai olhar",
+        "review_waiting_lead": "Nada foi publicado. Você pediu uma revisão, e a equipe responde por escrito. Até lá você ainda pode corrigir o texto ou desistir da avaliação."
     },
     "control": {
         "back": "Voltar",
@@ -209,7 +211,11 @@
         "rating_changed": "A avaliação não está mais publicada e não aceita essa decisão.",
         "unchanged": "O texto corrigido é igual ao atual. Altere-o ou escolha outra decisão.",
         "not_ready": "Este texto ainda precisa de correção ou não foi verificado. Envie de novo antes de aceitar.",
-        "round_stale": "A avaliação mudou depois que você enviou este texto. Envie o texto de novo."
+        "round_stale": "A avaliação mudou depois que você enviou este texto. Envie o texto de novo.",
+        "review_requested": "Você já pediu a revisão deste texto. A equipe responde por escrito.",
+        "review_not_needed": "Este texto não precisa de revisão: ele foi liberado ou não está mais esperando.",
+        "review_decided": "Esta revisão já foi decidida.",
+        "not_takedownable": "Só uma avaliação publicada ou pendente pode ser retirada do ar."
     },
     "activity": {
         "rating_created": "Avaliação de :subject publicada",
@@ -221,7 +227,10 @@
         "rating_report_dismissed": "Denúncia sobre a avaliação de :subject arquivada",
         "rating_submitted": "Texto da avaliação de :subject enviado para verificação",
         "rating_screened": "Texto da avaliação de :subject verificado",
-        "rating_accepted": "Texto da avaliação de :subject aceito pelo autor"
+        "rating_accepted": "Texto da avaliação de :subject aceito pelo autor",
+        "rating_review_requested": "Revisão do texto da avaliação de :subject pedida pelo autor",
+        "rating_review_decided": "Revisão do texto da avaliação de :subject decidida pela moderação",
+        "rating_taken_down": "Avaliação de :subject retirada do ar pela moderação"
     },
     "submission_state": {
         "screening": "Em verificação",
@@ -230,6 +239,8 @@
         "ready": "Aguardando o seu aceite",
         "published": "Publicado",
         "revised": "Substituído por outro texto",
-        "withdrawn": "Descartado"
+        "withdrawn": "Descartado",
+        "review": "Aguardando a equipe",
+        "rejected": "Recusado pela equipe"
     }
 }

@@ -288,8 +288,10 @@ func (c *core) rateable(ctx context.Context, g security.Grant, actor security.Su
 // was withdrawn, in which case it is written over.
 //
 // It is published at once, unless the application configured a Screener and the
-// rating has a text: the rating is then pending, its text is screened, and
-// nothing is published until its author accepts it (Accept).
+// rating has a text: the rating is then pending and its text is screened before
+// this returns. A clean text is published at once and the rating returned is
+// already published; a text with passages to correct, or a rewrite, leaves it
+// pending (Accept, RequestReview).
 func (s *RatingService) Create(ctx context.Context, actor security.Subject, ref Ref, in RateRequest) (*Rating, error) {
 	if !ref.Valid() {
 		return nil, ErrNotFound
@@ -367,13 +369,15 @@ func (s *RatingService) Create(ctx context.Context, actor security.Subject, ref 
 		}
 		return written, nil
 	}
-	return written, s.afterSending(ctx, g, actor, written, round)
+	return s.afterSending(ctx, g, actor, written, round)
 }
 
-// afterSending records that a text was sent and asks the Screener about it.
-func (c *core) afterSending(ctx context.Context, g security.Grant, actor security.Subject, r *Rating, round *Submission) error {
+// afterSending records that a text was sent and asks the Screener about it. The
+// rating it answers with is the one as it stands: published already when the
+// Screener found nothing to take out.
+func (c *core) afterSending(ctx context.Context, g security.Grant, actor security.Subject, r *Rating, round *Submission) (*Rating, error) {
 	if err := c.record(ctx, g, actor, ActivityRatingSubmitted, r.ID, r.Subject(), map[string]any{"round": round.ID, "previous": round.PreviousID}); err != nil {
-		return err
+		return nil, err
 	}
 	return c.screenRound(ctx, g, actor, r, round)
 }
@@ -470,7 +474,7 @@ func (s *RatingService) resend(ctx context.Context, g security.Grant, actor secu
 	if err != nil {
 		return nil, err
 	}
-	return r, s.afterSending(ctx, g, actor, r, round)
+	return s.afterSending(ctx, g, actor, r, round)
 }
 
 // Withdraw deletes what the account wrote. The text is gone, the stars stop

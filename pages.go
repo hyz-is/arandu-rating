@@ -348,6 +348,8 @@ type SubmissionRow struct {
 	// Screening, Correction, Proposed and Ready say which state the round is in,
 	// for a view that draws one thing for each.
 	Screening, Correction, Proposed, Ready bool
+	// InReview says the author asked a person on the team to look at the round.
+	InReview bool
 }
 
 // ReviewPageData is a rating whose text waits for the screening or for its
