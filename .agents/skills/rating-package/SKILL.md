@@ -136,12 +136,15 @@ Without `Config.Screener` every rating is published at once, and nothing below i
 needed. To screen the text first, implement `rating.Screener` (`Screen(ctx,
 rating.ScreenRequest) (rating.Screening, error)`, answering `rating.Clean()`,
 `rating.Problem(findings...)` or `rating.Rewrite(proposal, reason)`), set
-`Config.Screener`, grant `rating.accept` beside `rating.create`, run `aru migrate`
+`Config.Screener`, grant `rating.accept` and `rating.request_review` beside
+`rating.create`, run `aru migrate`
 and publish the views again (`aru vendor:publish --tag=view --apply`, then
 `aru view:build`): with a Screener the module refuses to boot until
-`modules/rating/review` is compiled in. The author accepts the text that came out
-of the screening at `rating.accept`; nothing is published before. A Screener that
-fails publishes nothing. The README's section "Screen the text before it is
+`modules/rating/review` is compiled in. A text the Screener finds nothing in is
+published at once; the author accepts a rewrite at `rating.accept`, or asks a
+person on the team to review a barred text (`RequestReview`, answered through
+`ModerationService.DecideReview`, with screens the application draws). A Screener
+that fails publishes nothing. The README's section "Screen the text before it is
 published" has the full flow.
 
 ## Link to the screens

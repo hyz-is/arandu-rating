@@ -10,15 +10,23 @@ a release is corrected by another release and never by moving a tag.
 
 ## [Unreleased]
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-11-30
 
 ### Added
 
 - A gate before publication, optional and off unless the application sets
-  `Config.Screener`. A rating with a text is then judged first and published only
-  after its author accepts the text that came out of the screening; an application
-  that sets nothing publishes at once, as it always did, registers the same
-  fourteen routes and boots with the views it already published.
+  `Config.Screener`. A rating with a text is judged first. **A text the Screener
+  finds nothing in is published at once, with no acceptance from its author**: the
+  round closes as published by the screening (`AcceptedByScreening`,
+  `SubmissionView.AutoPublished()`) and `RatingService.Create` and `Update` return
+  the rating already published. A text with passages stays pending with the
+  reasons, and its author corrects it or asks for a review by a person; a rewrite
+  is published only if its author accepts it. The author's acceptance now applies
+  only to a rewrite, and to a clean text whose publication was refused when it was
+  screened (a report open on the rating, or the moderation changed it since the
+  text was sent), which stays `ready`. An application that sets nothing publishes
+  at once, as it always did, registers the same fourteen routes and boots with the
+  views it already published.
 - `Screener`, the interface the application implements (`Screen(ctx,
   ScreenRequest) (Screening, error)`): the package knows no model and no provider.
   It is handed the text, the subject and the locale, and nothing that identifies
@@ -33,27 +41,61 @@ a release is corrected by another release and never by moving a tag.
   points at it, so nothing is rewritten; a rating has one open round, held by a
   unique index. States: `SubmissionScreening`, `SubmissionCorrection`,
   `SubmissionProposed`, `SubmissionReady`, `SubmissionPublished`,
-  `SubmissionRevised`, `SubmissionWithdrawn`.
-- `RatingService.Accept` publishes the proposal, or the author's own text when
-  the Screener found nothing; the request names no text. `RatingService.History`
-  lists the rounds of a rating. `Create` and `Update` send a text through the gate
-  and `Withdraw` gives the open round up; the stars alone, and a text taken out,
-  are published at once. A change that was screened is refused when a report is
-  open on the rating or the moderation changed it since the text was sent.
+  `SubmissionRevised`, `SubmissionWithdrawn`, `SubmissionReview` and
+  `SubmissionRejected`.
+- `RatingService.Accept` publishes the proposal, or the author's own text of a
+  ready round; the request names no text. `RatingService.History` lists the
+  rounds of a rating. `Create` and `Update` send a text through the gate and
+  `Withdraw` gives the open round up; the stars alone, and a text taken out, are
+  published at once. A change that was screened is refused when a report is open on
+  the rating or the moderation changed it since the text was sent.
 - `RatingAccept` (`rating.accept`), in `Actions()`: only the author holds the
   acceptance over a rating, and `RatingManageSpace` does not extend it. It is asked
   only with a Screener.
+- Human review of an automated decision (Lei nº 13.709/2018, art. 20).
+  `RatingService.RequestReview(ctx, actor, id, ReviewRequest{Note})` and the action
+  `RatingRequestReview` (`rating.request_review`), in `Actions()` and the author's
+  alone, put a round in correction, proposed or screening in front of the
+  moderation; the round moves to `SubmissionReview`. `ModerationService.Reviews`,
+  `Review` and `DecideReview(ctx, actor, roundID, ReviewDecision{Approve, Note})`
+  work the queue: approving publishes the author's own text as written, declining
+  closes the round as `SubmissionRejected` and needs a justification, which the
+  author reads. The submission gained `review_note`, `review_requested_at`,
+  `decided_by`, `decided_at` and `decision_note` (`SubmissionView.ReviewNote`,
+  `ReviewRequestedAt`, `DecidedBy`, `DecidedAt`, `DecisionNote`). The package draws
+  no screen and registers no route for the request or the queue: the application
+  draws them from these methods. The module's review page tells an author whose
+  round is in review that a person will look at it.
+- `ModerationService.Takedown(ctx, actor, ratingID, TakedownRequest{Note})` takes a
+  published or pending rating down with no report to decide (a court order, a
+  notice), with a required justification the author reads, and
+  `ModerationService.Rating` reads any rating by its identifier for the team. A
+  rating a report is open on is decided through the report.
+- `Module.Public()`, the `PublicService` and `PublicPolicy`: what anybody reads of
+  a subject's ratings, for a public page. `Ratings(ctx, actor, ref, SubjectQuery)`
+  answers with `PublicRatings` -- the published ratings across every account, as
+  `PublicRating` with the stars, the text, the author's name, the dates and no
+  author identifier or tenant -- and `Summary(ctx, actor, ref)` with the count and
+  the average. The action `RatingViewPublished` (`rating.view_published`) is a
+  read opened to a guest and to any signed-in subject by the policy; it is in
+  neither `Actions()` nor `TeamActions()`.
+- Notifier events `EventReviewRequested` (for the team), `EventReviewDecided` and
+  `EventTakenDown` (for the author), and `Event.Submission`.
 - The route `rating.accept` (`POST /ratings/{id}/acceptance`, `Paths.Acceptance`,
   `/aceite` in `PortuguesePaths`), registered only with a Screener, and one more
   screen, `modules.rating.review`, where the author reads what the Screener said,
   corrects the text or accepts. `form` and `show` say that the text is checked first
   when a Screener is set (`FormPageData.Reviewed`, `ShowPageData.Reviewed`).
   `RatingDetail.Submission` and the JSON of the author's rating carry the open round.
-- Migration `20261126_0001_create_rating_submissions`, created whether or not the
-  application sets a Screener. Run `aru migrate`.
-- Activity `rating.submitted`, `rating.screened` and `rating.accepted`, with no
-  text; the publication is still recorded as `rating.created` or `rating.updated`.
-- Sentences in `pt-BR` and `en` for the gate.
+- Migrations `20261126_0001_create_rating_submissions`, created whether or not the
+  application sets a Screener, and `20261130_0001_add_review_to_rating_submissions`
+  for the columns of the review. Run `aru migrate`.
+- Activity `rating.submitted`, `rating.screened`, `rating.accepted`,
+  `rating.review_requested`, `rating.review_decided` and `rating.taken_down`, with
+  no text; the publication is still recorded as `rating.created` or
+  `rating.updated`, with `via` set to `screening` or `review` when no author
+  accepted it.
+- Sentences in `pt-BR` and `en` for the gate, the review and the takedown.
 
 ### Changed
 

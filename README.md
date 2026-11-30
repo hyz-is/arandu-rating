@@ -15,8 +15,10 @@ partner -- and the package knows nothing else about it. There are three sides,
 and they are separate:
 
 - **The author** rates a subject with one to five stars and an optional text, and
-  the rating is published at once (or, with a `Screener`, after the text is
-  screened and the author accepts it). An account rates a subject once. The author
+  the rating is published at once (or, with a `Screener`, as soon as the text is
+  screened clean; a text with passages to correct waits for its author, who
+  corrects it or asks for a person on the team to review it). An account rates a
+  subject once. The author
   edits and deletes their own, and sees where each one stands -- published, under
   review, removed by the moderation -- and the reason the moderation recorded.
 - **The owner of the subject** reads the ratings it received, with their average
@@ -120,7 +122,7 @@ Then, once, before the application serves:
 aru migrate
 ```
 
-The package owns three tables (`ratings`, `rating_reports`, `rating_submissions`), which is why
+The package owns three tables (`ratings`, `rating_reports`, `rating_submissions`, the last with the columns of the review), which is why
 `arandu.mod.toml` says `migrations = true`. arandu-activitylog's migration runs
 in the same step. Nothing migrates at boot.
 
@@ -152,11 +154,12 @@ permission.Config{
 | `rating.delete` | author | deleting a rating the subject wrote |
 | `rating.manage_space` | author | with `rating.update` or `rating.delete`, changing and deleting the space's ratings whoever wrote them |
 | `rating.view_summary` | author | reading how many ratings a subject has and their average, and no text or name |
-| `rating.accept` | author | accepting the text the screening cleared or rewrote, which publishes it; only with a `Screener`, and only the author's own |
+| `rating.accept` | author | accepting the rewrite the screening offered (or a clean text whose publication was refused), which publishes it; only with a `Screener`, and only the author's own |
+| `rating.request_review` | author | asking a person on the team to look at a text the screening barred; only with a `Screener`, and only the author's own |
 | `rating.view_subject` | owner | reading the ratings the space's subjects received, and the reports the space filed |
 | `rating.report` | owner | reporting a rating of a subject the space owns |
 | `rating.view_all` | team | reading every report of every space |
-| `rating.moderate` | team | deciding a report: remove, correct, or archive |
+| `rating.moderate` | team | deciding a report: remove, correct, or archive; deciding a review the author asked for; taking a rating down |
 
 Each action opens what it names and nothing else, and the Grants for reading
 (`rating.view_*`) only read, so the database refuses a write made with one.
@@ -230,7 +233,11 @@ Eligibility says.
 Told after the change is stored, when a rating is reported (`EventReported`,
 `Kind.ForTeam()` is true: tell the moderation) and when a report is decided
 (`EventDecided`: tell the reporter, and the author of the rating when the decision
-touched it).
+touched it). With a `Screener` it is also told when an author asks for a review
+(`EventReviewRequested`, `ForTeam()` is true; `Event.Submission` carries the round),
+when the moderation decides it (`EventReviewDecided`: tell the author, whose
+`Event.Submission.State` says `published` or `rejected` and carries the justification)
+and when it takes a rating down with no report (`EventTakenDown`: tell the author).
 
 ```go
 type ratingMail struct{ mailer *mail.Mailer }
@@ -350,31 +357,94 @@ What happens to a text:
    counts for nobody and the owner of the subject reads nothing. The text is a
    round (`Submission`) in the state `screening`, and the Screener is asked while
    the author waits.
-2. The answer puts the round in one of three states. `ready`: nothing was found,
-   and only the author's acceptance is missing. `correction`: passages are
-   pointed at, nothing is proposed, and the author corrects the text and sends it
-   again. `proposed`: a rewrite is offered with the reason; the author accepts it,
-   or refuses it by correcting the text by hand and sending it again.
-3. **Accepting** (`rating.accept`, `RatingService.Accept`) publishes the proposal,
-   or the author's own text when nothing was found. The request names no text, so
-   what is published is what was screened. A text sent again closes the round as
-   `revised` and opens another that points at it.
+2. The answer decides what happens next:
+   - **Clean.** Nothing was found: the text is **published at once**, in the same
+     request, with no word from its author. The round closes as `published` with
+     `AcceptedBy` set to `rating.AcceptedByScreening` (`SubmissionView.AutoPublished()`),
+     and `Create` and `Update` return the rating already published. If the rating
+     cannot take the text at that moment (a report is open on it, or the
+     moderation changed it since the text was sent) nothing fails: the round
+     stays `ready` and the author accepts it later.
+   - **Problem.** Passages are pointed at: the round is in `correction` and the
+     rating stays `pending` with the reasons. The author corrects the text and
+     sends it again, or asks a person on the team to look at it.
+   - **Rewrite.** A rewrite is offered with the reason: the round is `proposed`.
+     The author accepts it, corrects the text by hand and sends it again, or asks
+     for a review.
+3. **Accepting** (`rating.accept`, `RatingService.Accept`) publishes the proposal
+   of a rewrite, or the author's own text of a clean round whose publication was
+   refused. The request names no text, so what is published is what was screened.
+   A text sent again closes the round as `revised` and opens another that points
+   at it.
 
-The module never rewrites a text by itself, and a Screener that fails, or answers
-something that does not fit the text (a passage outside it, a rewrite equal to
-it, no reason), publishes nothing: the round stays in `screening` and the failure
-is logged with no text in it. Each round keeps the original, the proposal, the
-accepted text, who accepted and when; `RatingService.History` lists them, and an
-author reads the open one in `Find` and in the JSON of the rating.
+The module never rewrites a text by itself, and a clean answer publishes exactly
+what the author wrote. A Screener that fails, or answers something that does not
+fit the text (a passage outside it, a rewrite equal to it, no reason), publishes
+nothing: the round stays in `screening` and the failure is logged with no text in
+it. Each round keeps the original, the proposal, the accepted text, who accepted
+and when; `RatingService.History` lists them, and an author reads the open one in
+`Find` and in the JSON of the rating.
 
 The gate guards text. Stars alone, and a text taken out, publish at once and ask
 nothing. A new text on a published rating goes through the same gate while the
-published one stays; accepting replaces it as an edit, unless a report is open on
-the rating or the moderation changed it since the text was sent, in which case the
-author sends the text again. Giving up on a pending rating (`rating.withdraw`)
-closes its round. The activity log records `rating.submitted`, `rating.screened`
-and `rating.accepted`, none with a text, and the publication still reads as
-`rating.created` or `rating.updated`.
+published one stays; a clean one replaces it at once as an edit, unless a report is
+open on the rating or the moderation changed it since the text was sent. Giving
+up on a pending rating (`rating.withdraw`) closes its round.
+
+### A person reviews what the machine barred
+
+An automated decision is reviewable (Lei nº 13.709/2018, art. 20), and the package
+gives the author that review. `RatingService.RequestReview` (`rating.request_review`,
+`RatingRequestReview`, the author's alone, in `rating.Actions()`) puts a round in
+`correction`, `proposed` or `screening` in front of the moderation, with an
+optional note. The round moves to `review`, nothing is published, and the
+`Notifier` gets `EventReviewRequested` (`ForTeam()` is true). A text that was
+cleared is accepted instead, and a review already asked for is waiting.
+
+The moderation answers through `ModerationService`: `Reviews` lists the queue
+oldest first, `Review` reads one, and `DecideReview` approves it, which publishes
+the author's own text as written with the moderator in `AcceptedBy`, or declines
+it with a justification, which is required and is what the author reads: the
+round closes as `rejected` and the rating stays as it was. The author gets
+`EventReviewDecided`. While a review waits the author can still correct the text,
+which replaces the round, or give the rating up.
+
+**The package draws no screen and registers no route for the review**: neither the
+author's request nor the moderation's queue. They are the application's, drawn from
+these methods in its own panel and console, with its own guards. The module's
+review page tells an author whose round is in review that a person will look at it.
+
+### Taking a rating down without a report
+
+`ModerationService.Takedown` (`rating.moderate`) removes a published or pending
+rating with no report to decide -- a court order, a notice that was well founded.
+The justification is required and is what the author reads; an open round of the
+gate closes with it, and the `Notifier` gets `EventTakenDown`. A rating a report is
+open on is decided through the report, which can remove it. `ModerationService.Rating`
+reads any rating by its identifier for the team.
+
+The activity log records `rating.submitted`, `rating.screened`, `rating.accepted`,
+`rating.review_requested`, `rating.review_decided` and `rating.taken_down`, none
+with a text, and a publication still reads as `rating.created` or `rating.updated`
+(with `via` saying `screening`, `review` or nothing for the author's own acceptance).
+
+## Read what is published, as anybody
+
+`Module.Public()` is the service for a public page: the ratings of a subject, newest
+first, and what they add up to, for a guest as well as for a signed-in subject.
+
+```go
+guest := security.Guest("site") // the application's own tenant, from its configuration
+page, err := ratingModule.Public().Ratings(ctx, guest, rating.Ref{Type: "company", ID: cnpj}, rating.SubjectQuery{})
+```
+
+It reads across every account but only what is published, and it answers with
+`PublicRating`: the rating's identifier, the stars, the text, the author's name as
+the application's `Directory` gave it when they rated (give it a first name, if that
+is what the page shows), the date and `EditedAt`. It carries no author identifier
+and no tenant, and the subject comes back without its owner. `PublicPolicy` opens one
+action, `rating.view_published` (`RatingViewPublished`), to everybody; it is in
+neither `Actions()` nor `TeamActions()`, because nobody grants it.
 
 ## Publish the views
 
@@ -451,7 +521,7 @@ into markup.
 | `ModerationMayChangeScore` | no | lets the moderation correct the stars when it alters a rating. Defaults to false: it corrects the text. |
 | `Middleware`, `TeamMiddleware` | no | run after `RequireAuth`, on every route and on the moderation's only. A guard says "this request is on the right side" and stops; the policy still decides. |
 | `Directory` | no | names the people who rate and report. |
-| `Screener` | no | turns on the gate before publication. Nil publishes every rating at once. |
+| `Screener` | no | turns on the gate before publication: a clean text is published at once, the rest waits for its author or for a person on the team. Nil publishes every rating at once. |
 | `Notifier` | no | told about a report filed and a report decided. Nil tells nobody. |
 | `Activity` | no | arandu-activitylog's logger. Nil records nothing. |
 | `Locale` | no | the language of screens, messages and log descriptions. Defaults to `pt-BR`; `en` is shipped too. |
@@ -523,7 +593,8 @@ something, about the rating, in the tenant of the act:
 
 `rating.created`, `rating.updated`, `rating.withdrawn`, `rating.reported`,
 `rating.removed`, `rating.altered` and `rating.report_dismissed`, and with a
-`Screener` `rating.submitted`, `rating.screened` and `rating.accepted`.
+`Screener` `rating.submitted`, `rating.screened`, `rating.accepted`,
+`rating.review_requested`, `rating.review_decided` and `rating.taken_down`.
 
 A moderator's act is written in the author's tenant with the moderator as its
 causer, so it is in the log of the space it happened in and in the platform
@@ -571,7 +642,8 @@ activity.go      the activity log and the notifier
 handlers.go      the controllers of the three sides
 pages.go         what the screens are handed
 screens.go       building it from what a service answered
-review.go        the gate before publication: rounds, the Screener, the acceptance
+review.go        the gate before publication: rounds, the Screener, the acceptance, the review
+public.go        what anybody reads of what is published
 migrations.go    the schema
 translation.go   the sentences, in resources/lang
 views.go         the files the application takes ownership of
